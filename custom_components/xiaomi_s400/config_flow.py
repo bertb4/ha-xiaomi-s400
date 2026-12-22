@@ -48,8 +48,8 @@ from .const import (
     SUBENTRY_PERSON,
 )
 
-from .s400.auth import AuthError
-from .s400.register import RegistrationKeys, register
+from .s400.auth import AuthError, BadTokenError
+from .s400.register import RegistrationError, RegistrationKeys, register
 from .s400.session import S400Session
 
 _LOGGER = logging.getLogger(__name__)
@@ -111,7 +111,8 @@ class S400ConfigFlow(ConfigFlow, domain=DOMAIN):
         self._cloud_error: str | None = None
         self._prefill: dict[str, Any] = {}
         self._local_task: asyncio.Task | None = None
-        self._local_error = False
+        self._local_error: str | None = None
+        self._local_stage = "discovery"
         self._local_name = "Xiaomi S400"
         self._fw_task: asyncio.Task | None = None
         self._fw_cloud: XiaomiCloud | None = None
@@ -188,16 +189,54 @@ class S400ConfigFlow(ConfigFlow, domain=DOMAIN):
     async def _async_local_pair(self) -> RegistrationKeys:
         """Register and verify fresh credentials, using HA's own BLE adapters/proxies."""
         assert self._address is not None
-        if not any(info.address.upper() == self._address and is_pairing(info)
-                   for info in async_discovered_service_info(self.hass, connectable=True)):
-            raise AuthError("No current unbound scale advertisement")
+        self._local_stage = "discovery"
+        active = [
+            info for info in async_discovered_service_info(self.hass, connectable=True)
+            if info.address.upper() == self._address
+        ]
+        all_sightings = [
+            info for info in async_discovered_service_info(self.hass, connectable=False)
+            if info.address.upper() == self._address
+        ]
+        ready = any(is_pairing(info) for info in active)
+        device = bluetooth.async_ble_device_from_address(
+            self.hass, self._address, connectable=True
+        )
+        # Bluetooth discovery is a cached snapshot, not proof of a live advertisement.
+        _LOGGER.info(
+            "Local pairing discovery: active sightings=%s, any sightings=%s, "
+            "pairing-ready=%s, active device available=%s",
+            len(active), len(all_sightings), ready, device is not None,
+        )
+        for info in active or all_sightings:
+            data = info.service_data.get(MIBEACON_UUID)
+            if data and len(data) >= 5:
+                flags = int.from_bytes(data[:2], "little")
+                _LOGGER.info(
+                    "Local pairing MiBeacon: product=0x%04X, version=%s, registered=%s, "
+                    "solicited=%s, connectable=%s",
+                    int.from_bytes(data[2:4], "little"), flags >> 12,
+                    bool(flags & 0x0100), bool(flags & 0x0200), info.connectable,
+                )
+            else:
+                _LOGGER.info("Local pairing sighting lacks complete MiBeacon service data")
+        if not active and not all_sightings:
+            self._local_error = "local_pair_not_seen"
+            raise AuthError("No matching advertisement in Bluetooth discovery cache")
+        if not active or device is None:
+            self._local_error = "local_pair_no_adapter"
+            raise AuthError("No connectable sighting or active Bluetooth device")
+        if not ready:
+            self._local_error = "local_pair_not_ready"
+            raise AuthError("No supported unbound MiBeacon advertisement in active discovery cache")
 
         async def connect():
             device = bluetooth.async_ble_device_from_address(
                 self.hass, self._address, connectable=True
             )
             if device is None:
-                raise AuthError("Scale not reachable via an active Bluetooth adapter")
+                _LOGGER.warning("Local pairing %s: active Bluetooth device no longer available", self._local_stage)
+                raise AuthError("Scale no longer reachable through an active Bluetooth adapter")
             return await establish_connection(
                 BleakClientWithServiceCache, device, "Xiaomi S400",
                 ble_device_callback=lambda: bluetooth.async_ble_device_from_address(
@@ -206,19 +245,32 @@ class S400ConfigFlow(ConfigFlow, domain=DOMAIN):
                 max_attempts=1,
             )
 
+        async def disconnect(client):
+            try:
+                await client.disconnect()
+            except Exception as err:  # noqa: BLE001 - preserve the original failure
+                _LOGGER.warning("Local pairing %s cleanup failed (%s)", self._local_stage, type(err).__name__)
+
         async with asyncio.timeout(90):
+            self._local_stage = "connect_registration"
             client = await connect()
             try:
+                self._local_stage = "registration"
+                _LOGGER.info("Local pairing connected; beginning registration handshake")
                 keys = await register(client)
+                _LOGGER.info("Local pairing registration accepted; verifying persisted credentials next")
             finally:
-                await client.disconnect()
+                await disconnect(client)
             # New connection: confirm that the scale actually persisted the token.
+            self._local_stage = "connect_verification"
             await asyncio.sleep(0.5)
             client = await connect()
             try:
+                self._local_stage = "login_verification"
                 await S400Session(client, keys.token).login()
+                _LOGGER.info("Local pairing fresh login verified successfully")
             finally:
-                await client.disconnect()
+                await disconnect(client)
         return keys
 
     async def async_step_local_pair(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
@@ -232,8 +284,8 @@ class S400ConfigFlow(ConfigFlow, domain=DOMAIN):
                 self._local_task = self.hass.async_create_task(self._async_local_pair_safe())
                 return await self.async_step_local_pair_progress()
         if self._local_error:
-            errors["base"] = "local_pair_failed"
-            self._local_error = False
+            errors["base"] = self._local_error
+            self._local_error = None
         return self.async_show_form(
             step_id="local_pair",
             data_schema=vol.Schema({
@@ -245,11 +297,32 @@ class S400ConfigFlow(ConfigFlow, domain=DOMAIN):
         )
 
     async def _async_local_pair_safe(self) -> RegistrationKeys | None:
+        self._local_error = None
         try:
             return await self._async_local_pair()
-        except Exception as err:  # noqa: BLE001 - do not expose device secrets
-            _LOGGER.warning("Local pairing did not complete (%s)", type(err).__name__)
-            return None
+        except RegistrationError as err:
+            self._local_error = "local_pair_registration_failed"
+            _LOGGER.warning("Local pairing failed at registration/%s: %s", err.stage, err.reason)
+        except Exception as err:  # noqa: BLE001 - do not expose raw backend errors or keys
+            stage = self._local_stage
+            if self._local_error is None:
+                self._local_error = {
+                    "discovery": "local_pair_failed",
+                    "connect_registration": "local_pair_connect_failed",
+                    "registration": "local_pair_registration_failed",
+                    "connect_verification": "local_pair_reconnect_failed",
+                    "login_verification": "local_pair_login_failed",
+                }.get(stage, "local_pair_failed")
+            if stage == "login_verification" and isinstance(err, BadTokenError):
+                self._local_error = "local_pair_login_bad_token"
+            reason = {
+                "local_pair_not_seen": "no matching device advertisements in discovery cache",
+                "local_pair_no_adapter": "no active adapter/proxy connection candidate",
+                "local_pair_not_ready": "no supported unbound advertisement",
+                "local_pair_login_bad_token": "new token rejected by HMAC verification",
+            }.get(self._local_error, "timeout" if isinstance(err, TimeoutError) else type(err).__name__)
+            _LOGGER.warning("Local pairing failed at %s: %s (%s)", stage, reason, self._local_error)
+        return None
 
     async def async_step_local_pair_progress(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         assert self._local_task is not None
@@ -265,7 +338,7 @@ class S400ConfigFlow(ConfigFlow, domain=DOMAIN):
         keys = self._local_task.result()
         self._local_task = None
         if keys is None:
-            self._local_error = True
+            self._local_error = self._local_error or "local_pair_failed"
             return await self.async_step_local_pair()
         return self.async_create_entry(
             title=self._local_name,

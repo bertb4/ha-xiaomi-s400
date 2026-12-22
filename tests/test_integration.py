@@ -600,3 +600,67 @@ def test_pairing_advertisement():
     assert not is_pairing(info(0x5920))
     assert not is_pairing(info(0x5820, product=0xFFFF))
     assert not is_pairing(info(0x5820, connectable=False))
+
+
+@pytest.mark.parametrize(
+    ("active_flags", "passive_flags", "device_available", "expected"),
+    [
+        (None, None, False, "local_pair_not_seen"),
+        (None, 0x5820, False, "local_pair_no_adapter"),
+        (0x5920, 0x5920, True, "local_pair_not_ready"),
+    ],
+)
+async def test_local_pair_discovery_diagnostics(
+    hass: HomeAssistant, active_flags, passive_flags, device_available, expected, caplog
+) -> None:
+    from types import SimpleNamespace
+    from custom_components.xiaomi_s400.config_flow import S400ConfigFlow
+    from custom_components.xiaomi_s400.const import MIBEACON_UUID
+
+    def sightings(flags, connectable):
+        if flags is None:
+            return []
+        return [SimpleNamespace(
+            address=ADDRESS, connectable=connectable,
+            service_data={MIBEACON_UUID: flags.to_bytes(2, "little") + b"\x7b\x3e\0"},
+        )]
+
+    flow = S400ConfigFlow()
+    flow.hass = hass
+    flow._address = ADDRESS
+    with (
+        patch("custom_components.xiaomi_s400.config_flow.async_discovered_service_info",
+              side_effect=lambda _hass, connectable: sightings(
+                  active_flags if connectable else passive_flags, connectable)),
+        patch("custom_components.xiaomi_s400.config_flow.bluetooth.async_ble_device_from_address",
+              return_value=object() if device_available else None),
+    ):
+        assert await flow._async_local_pair_safe() is None
+    assert flow._local_error == expected
+    assert expected in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("stage", "exception_type", "expected"),
+    [
+        ("connect_registration", RuntimeError, "local_pair_connect_failed"),
+        ("registration", TimeoutError, "local_pair_registration_failed"),
+        ("connect_verification", RuntimeError, "local_pair_reconnect_failed"),
+        ("login_verification", TimeoutError, "local_pair_login_failed"),
+    ],
+)
+async def test_local_pair_failure_stage(hass: HomeAssistant, stage, exception_type, expected, caplog):
+    from custom_components.xiaomi_s400.config_flow import S400ConfigFlow
+
+    flow = S400ConfigFlow()
+    flow.hass = hass
+
+    async def fail():
+        flow._local_stage = stage
+        raise exception_type("private packet bytes")
+
+    with patch.object(flow, "_async_local_pair", side_effect=fail):
+        assert await flow._async_local_pair_safe() is None
+    assert flow._local_error == expected
+    assert stage in caplog.text
+    assert "private packet bytes" not in caplog.text

@@ -173,6 +173,10 @@ If reading the stored weigh-ins fails, you still get the weigh-in, with body com
 
 ## Troubleshooting
 
+### Direct pairing fails
+
+Normal Home Assistant logs (no raw debug packet logging required) now show the discovery snapshot: whether the scale was seen, whether an active adapter/proxy can connect, and the MiBeacon product ID, version, registered and solicited flags. Cached advertisements do not prove the scale is still awake. The setup form reports whether discovery, initial connection, registration, reconnection or fresh login verification failed. Registration failures include a safe sub-stage (notification subscription, device info, public key exchange, encrypted device ID, or registration confirmation). Share these stage-specific log messages for diagnosis; do not share raw Bluetooth debug packets, credentials or application tokens. Registration remains unverified on physical S400 hardware.
+
 Enable debug logging:
 
 ```yaml

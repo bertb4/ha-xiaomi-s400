@@ -107,6 +107,14 @@
       "cloud_not_found": "Logged in, but this scale isn't in that Xiaomi account. Check you used the account the scale was added to.",
       "pairing_confirmation": "Confirm before starting local registration.",
       "local_pair_failed": "Pairing or verification failed. Wake the scale, check active Bluetooth range and pairing mode. Existing keys may have changed; to use cloud or manual setup, cancel and restart setup.",
+      "local_pair_not_seen": "No matching scale advertisement in Home Assistant's discovery cache. Wake the scale and wait for discovery.",
+      "local_pair_no_adapter": "The scale was seen, but Home Assistant has no connectable Bluetooth adapter or active proxy for it. Check range and active connections.",
+      "local_pair_not_ready": "The scale is visible but is not advertising a supported unbound pairing state. Check its pairing mode; do not reset it unless you are prepared to lose existing data.",
+      "local_pair_connect_failed": "The scale appeared ready to pair, but the initial Bluetooth connection failed. Check range and close other apps using the scale.",
+      "local_pair_registration_failed": "Connected to the scale, but registration failed. See the Home Assistant logs for the registration phase and reason. Existing keys may have changed.",
+      "local_pair_reconnect_failed": "Registration was accepted, but Home Assistant could not reconnect to verify the new credentials. Keys may have changed.",
+      "local_pair_login_failed": "Registration was accepted and the scale reconnected, but fresh login verification failed. Keys may have changed.",
+      "local_pair_login_bad_token": "Registration was accepted, but the scale rejected the new token during fresh login verification. Keys may have changed.",
       "firmware_check_failed": "Could not read a valid firmware version from Xiaomi. Update availability is unknown."
     },
     "abort": {

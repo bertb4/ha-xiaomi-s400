@@ -8,12 +8,11 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.ciphers.aead import AESCCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
-from custom_components.xiaomi_s400.s400.auth import AuthError
 from custom_components.xiaomi_s400.s400.protocol import (
     AVDTP, UPNP, CMD_GET_INFO, CMD_SET_KEY, CMD_SEND_DATA, CMD_SEND_DID,
     CMD_AUTH, CFM_REGISTER_OK, CFM_REGISTER_ERR, RCV_RDY, RCV_OK,
 )
-from custom_components.xiaomi_s400.s400.register import register
+from custom_components.xiaomi_s400.s400.register import RegistrationError, register
 
 
 class FakeRegistration:
@@ -93,12 +92,39 @@ class RegistrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(keys.token.hex(), repr(keys))
 
     async def test_rejection(self):
-        with self.assertRaises(AuthError):
+        with self.assertRaises(RegistrationError) as caught:
             await register(FakeRegistration(reject=True), timeout=1)
+        self.assertEqual(caught.exception.stage, "registration_confirmation")
+        self.assertIn("did not authorize", caught.exception.reason)
 
     async def test_missing_device_id(self):
-        with self.assertRaises(AuthError):
+        with self.assertRaises(RegistrationError) as caught:
             await register(FakeRegistration(missing_id=True), timeout=1)
+        self.assertEqual(caught.exception.stage, "get_device_info")
+        self.assertIn("length=0", caught.exception.reason)
+
+    async def test_device_info_timeout(self):
+        class SilentScale(FakeRegistration):
+            async def write_gatt_char(self, uuid, data, response=False):
+                if uuid == UPNP and data == CMD_GET_INFO:
+                    return
+                await super().write_gatt_char(uuid, data, response)
+
+        with self.assertRaises(RegistrationError) as caught:
+            await register(SilentScale(), timeout=0.01)
+        self.assertEqual(caught.exception.stage, "get_device_info")
+        self.assertEqual(caught.exception.reason, "timeout waiting for scale")
+
+    async def test_backend_error_redacted(self):
+        class FailedScale(FakeRegistration):
+            async def start_notify(self, uuid, callback):
+                raise RuntimeError("sensitive raw data")
+
+        with self.assertRaises(RegistrationError) as caught:
+            await register(FailedScale(), timeout=1)
+        self.assertEqual(caught.exception.stage, "subscribe_notifications")
+        self.assertEqual(caught.exception.reason, "RuntimeError")
+        self.assertNotIn("sensitive raw data", str(caught.exception))
 
 
 class FirmwareTests(unittest.IsolatedAsyncioTestCase):

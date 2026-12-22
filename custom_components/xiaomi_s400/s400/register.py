@@ -7,6 +7,7 @@ Registration establishes NEW credentials; it must never be attempted automatical
 from __future__ import annotations
 
 import asyncio
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any
 
@@ -20,6 +21,30 @@ from .protocol import (
     AVDTP, UPNP, CMD_GET_INFO, CMD_SET_KEY, CMD_SEND_DATA, CMD_SEND_DID,
     CMD_AUTH, CFM_REGISTER_OK, RCV_RDY, RCV_OK,
 )
+
+
+class RegistrationError(AuthError):
+    """Report a safe registration phase and reason without raw packets or keys."""
+
+    def __init__(self, stage: str, reason: str) -> None:
+        self.stage = stage
+        self.reason = reason
+        super().__init__(f"{stage}: {reason}")
+
+
+@contextmanager
+def _registration_stage(stage: str):
+    """Translate transport and protocol failures into safe diagnostic categories."""
+    try:
+        yield
+    except RegistrationError:
+        raise
+    except TimeoutError:
+        raise RegistrationError(stage, "timeout waiting for scale") from None
+    except AuthError:
+        raise RegistrationError(stage, "unexpected protocol response") from None
+    except Exception as err:  # noqa: BLE001 - raw backend errors may include payloads
+        raise RegistrationError(stage, type(err).__name__) from None
 
 
 @dataclass(frozen=True, repr=False)
@@ -58,17 +83,21 @@ async def register(client: Any, timeout: float = 8.0) -> RegistrationKeys:
     The caller owns the connection and must verify login on a fresh connection.
     """
     hub = NotifyHub()
-    for uuid in (UPNP, AVDTP):
-        await client.start_notify(uuid, hub.make_callback(uuid))
-    upnp = hub.queue(UPNP)
-    avdtp = hub.queue(AVDTP)
-    await asyncio.sleep(0.3)
+    with _registration_stage("subscribe_notifications"):
+        for uuid in (UPNP, AVDTP):
+            await client.start_notify(uuid, hub.make_callback(uuid))
+        upnp = hub.queue(UPNP)
+        avdtp = hub.queue(AVDTP)
+        await asyncio.sleep(0.3)
 
-    await _write(client, UPNP, CMD_GET_INFO)
-    info = await _recv_multiframe(client, avdtp, timeout)
-    device_id = info[4:]
-    if len(device_id) != 20 or not any(device_id):
-        raise AuthError("Scale did not provide a usable registration device ID")
+    with _registration_stage("get_device_info"):
+        await _write(client, UPNP, CMD_GET_INFO)
+        info = await _recv_multiframe(client, avdtp, timeout)
+        device_id = info[4:]
+        if len(device_id) != 20 or not any(device_id):
+            raise RegistrationError(
+                "get_device_info", f"missing or invalid device ID (length={len(device_id)}, expected=20)"
+            )
 
     private_key = ec.generate_private_key(ec.SECP256R1())
     public_key = private_key.public_key().public_bytes(
@@ -83,12 +112,15 @@ async def register(client: Any, timeout: float = 8.0) -> RegistrationKeys:
         if await _wait(avdtp, timeout) != RCV_OK:
             raise AuthError("Scale rejected registration parcel")
 
-    await _write(client, UPNP, CMD_SET_KEY)
-    await send_parcel(CMD_SEND_DATA, public_key)
-    peer_key = await _recv_multiframe(client, avdtp, timeout)
-    keys, encrypted_id = derive_registration_keys(private_key, peer_key, device_id)
-    await send_parcel(CMD_SEND_DID, encrypted_id)
-    await _write(client, UPNP, CMD_AUTH)
-    if await _wait(upnp, timeout) != CFM_REGISTER_OK:
-        raise AuthError("Scale did not authorize registration")
+    with _registration_stage("exchange_public_keys"):
+        await _write(client, UPNP, CMD_SET_KEY)
+        await send_parcel(CMD_SEND_DATA, public_key)
+        peer_key = await _recv_multiframe(client, avdtp, timeout)
+        keys, encrypted_id = derive_registration_keys(private_key, peer_key, device_id)
+    with _registration_stage("send_encrypted_device_id"):
+        await send_parcel(CMD_SEND_DID, encrypted_id)
+    with _registration_stage("registration_confirmation"):
+        await _write(client, UPNP, CMD_AUTH)
+        if await _wait(upnp, timeout) != CFM_REGISTER_OK:
+            raise RegistrationError("registration_confirmation", "scale did not authorize registration")
     return keys
