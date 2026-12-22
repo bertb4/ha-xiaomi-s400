@@ -12,7 +12,7 @@ from custom_components.xiaomi_s400.s400.protocol import (
     AVDTP, UPNP, CMD_GET_INFO, CMD_SET_KEY, CMD_SEND_DATA, CMD_SEND_DID,
     CMD_AUTH, CFM_REGISTER_OK, CFM_REGISTER_ERR, RCV_RDY, RCV_OK,
 )
-from custom_components.xiaomi_s400.s400.register import RegistrationError, register
+from custom_components.xiaomi_s400.s400.register import RegistrationError, new_local_device_id, register
 
 
 class FakeRegistration:
@@ -21,6 +21,7 @@ class FakeRegistration:
     def __init__(self, *, reject=False, missing_id=False):
         self.reject = reject
         self.device_id = b"" if missing_id else b"1234567890123456789\0"
+        self.assigned_id = None
         self.key = ec.generate_private_key(ec.SECP256R1())
         self.callbacks = {}
         self.outgoing = b""
@@ -78,7 +79,10 @@ class FakeRegistration:
             else:
                 decrypted = AESCCM(self.material[28:44], tag_length=4).decrypt(
                     bytes(range(16, 28)), payload, b"devID")
-                self.confirmed = decrypted == self.device_id
+                self.assigned_id = decrypted
+                # Simulate a device accepting a fresh local ID only when unbound.
+                self.confirmed = (decrypted == self.device_id if self.device_id else
+                                  len(decrypted) == 20 and decrypted.startswith(b"\0blt.3."))
             self.receiving = None
 
 
@@ -98,10 +102,65 @@ class RegistrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("did not authorize", caught.exception.reason)
 
     async def test_missing_device_id(self):
+        scale = FakeRegistration(missing_id=True)
+        keys = await register(scale, timeout=1)
+        self.assertTrue(scale.confirmed)
+        self.assertEqual(len(scale.assigned_id), 20)
+        self.assertTrue(scale.assigned_id.startswith(b"\0blt.3."))
+        self.assertEqual(keys.token, scale.material[:12])
+        self.assertEqual(keys.bindkey, scale.material[12:28])
+
+    def test_local_identifier_format(self):
+        first = new_local_device_id()
+        second = new_local_device_id()
+        self.assertEqual(len(first), 20)
+        self.assertNotEqual(first, second)
+        self.assertTrue(first[1:].decode("ascii").startswith("blt.3."))
+
+    async def test_malformed_device_info(self):
+        class TruncatedScale(FakeRegistration):
+            async def write_gatt_char(self, uuid, data, response=False):
+                if uuid == UPNP and data == CMD_GET_INFO:
+                    self.parcel(b"\0" * 3)
+                    return
+                await super().write_gatt_char(uuid, data, response)
+
+        scale = TruncatedScale()
         with self.assertRaises(RegistrationError) as caught:
-            await register(FakeRegistration(missing_id=True), timeout=1)
+            await register(scale, timeout=1)
         self.assertEqual(caught.exception.stage, "get_device_info")
-        self.assertIn("length=0", caught.exception.reason)
+        self.assertIn("total length=3", caught.exception.reason)
+        self.assertIsNone(scale.assigned_id)
+
+    async def test_empty_transfer_is_not_unbound_response(self):
+        class EmptyScale(FakeRegistration):
+            async def write_gatt_char(self, uuid, data, response=False):
+                if uuid == UPNP and data == CMD_GET_INFO:
+                    self.parcel(b"")
+                    return
+                await super().write_gatt_char(uuid, data, response)
+
+        scale = EmptyScale()
+        with self.assertRaises(RegistrationError) as caught:
+            await register(scale, timeout=1)
+        self.assertEqual(caught.exception.stage, "get_device_info")
+        self.assertIn("frame count (0)", caught.exception.reason)
+        self.assertIsNone(scale.assigned_id)
+
+    async def test_out_of_order_info_fragment(self):
+        class OutOfOrderScale(FakeRegistration):
+            async def write_gatt_char(self, uuid, data, response=False):
+                if data == RCV_RDY:
+                    self.notify(AVDTP, b"\x02\0" + b"\0" * 4)
+                    return
+                await super().write_gatt_char(uuid, data, response)
+
+        scale = OutOfOrderScale(missing_id=True)
+        with self.assertRaises(RegistrationError) as caught:
+            await register(scale, timeout=1)
+        self.assertEqual(caught.exception.stage, "get_device_info")
+        self.assertIn("out-of-order", caught.exception.reason)
+        self.assertIsNone(scale.assigned_id)
 
     async def test_device_info_timeout(self):
         class SilentScale(FakeRegistration):

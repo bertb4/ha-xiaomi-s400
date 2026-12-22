@@ -7,6 +7,9 @@ Registration establishes NEW credentials; it must never be attempted automatical
 from __future__ import annotations
 
 import asyncio
+import logging
+import secrets
+import string
 from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any
@@ -16,11 +19,48 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.ciphers.aead import AESCCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
-from .auth import AuthError, NotifyHub, _recv_multiframe, _wait, _write, _write_parcel
+from .auth import AuthError, NotifyHub, _wait, _write, _write_parcel
 from .protocol import (
     AVDTP, UPNP, CMD_GET_INFO, CMD_SET_KEY, CMD_SEND_DATA, CMD_SEND_DID,
     CMD_AUTH, CFM_REGISTER_OK, RCV_RDY, RCV_OK,
 )
+
+
+_LOGGER = logging.getLogger(__name__)
+
+
+def new_local_device_id() -> bytes:
+    """Assign a new application-side ID, not an existing Xiaomi account/device ID.
+
+    The 20-byte wire shape is documented by the independent local provisioning
+    implementation at github.com/kbpk/xiaomi-lywsd02mmc-homeassistant (docs/protocol.md).
+    Use fresh randomness and our own suffix. S400 compatibility is experimental.
+    """
+    alphabet = string.ascii_letters + string.digits
+    unique = "".join(secrets.choice(alphabet) for _ in range(6))
+    return b"\0blt.3.129v" + unique.encode("ascii") + b"HAA"
+
+
+async def _recv_registration_parcel(
+    client: Any, queue: asyncio.Queue[bytes], timeout: float, *, stage: str, max_frames: int
+) -> bytes:
+    """Require a complete ordered transfer before trusting an absent device ID."""
+    header = await _wait(queue, timeout)
+    if len(header) != 6 or header[:3] != b"\0\0\0":
+        raise RegistrationError(stage, "invalid transfer header")
+    count = int.from_bytes(header[4:6], "little")
+    if not 1 <= count <= max_frames:
+        raise RegistrationError(stage, f"invalid transfer frame count ({count})")
+    await _write(client, AVDTP, RCV_RDY)
+    result = bytearray()
+    for expected in range(1, count + 1):
+        frame = await _wait(queue, timeout)
+        if not 3 <= len(frame) <= 20 or int.from_bytes(frame[:2], "little") != expected:
+            raise RegistrationError(stage, f"invalid or out-of-order transfer fragment ({expected}/{count})")
+        result.extend(frame[2:])
+    await _write(client, AVDTP, RCV_OK)
+    _LOGGER.info("Local registration %s: received %s bytes in %s fragments", stage, len(result), count)
+    return bytes(result)
 
 
 class RegistrationError(AuthError):
@@ -79,7 +119,9 @@ def derive_registration_keys(
 async def register(client: Any, timeout: float = 8.0) -> RegistrationKeys:
     """Register a scale in its owner-authorized pairing mode.
 
-    Never manufacture a missing device ID or try to bypass a rejection.
+    A complete four-byte device info response means no previously assigned ID;
+    try a fresh app-side ID only in this owner-authorized unbound registration.
+    Never substitute for malformed responses or retry a device rejection.
     The caller owns the connection and must verify login on a fresh connection.
     """
     hub = NotifyHub()
@@ -92,11 +134,18 @@ async def register(client: Any, timeout: float = 8.0) -> RegistrationKeys:
 
     with _registration_stage("get_device_info"):
         await _write(client, UPNP, CMD_GET_INFO)
-        info = await _recv_multiframe(client, avdtp, timeout)
-        device_id = info[4:]
-        if len(device_id) != 20 or not any(device_id):
+        info = await _recv_registration_parcel(
+            client, avdtp, timeout, stage="get_device_info", max_frames=2
+        )
+        if len(info) == 4:
+            device_id = new_local_device_id()
+            _LOGGER.info("Local registration: complete device info without ID; attempting fresh local identifier")
+        elif len(info) == 24 and any(info[4:]):
+            device_id = info[4:]
+            _LOGGER.info("Local registration: using device-provided identifier")
+        else:
             raise RegistrationError(
-                "get_device_info", f"missing or invalid device ID (length={len(device_id)}, expected=20)"
+                "get_device_info", f"malformed device info (total length={len(info)}, expected=4 or 24)"
             )
 
     private_key = ec.generate_private_key(ec.SECP256R1())
@@ -115,7 +164,9 @@ async def register(client: Any, timeout: float = 8.0) -> RegistrationKeys:
     with _registration_stage("exchange_public_keys"):
         await _write(client, UPNP, CMD_SET_KEY)
         await send_parcel(CMD_SEND_DATA, public_key)
-        peer_key = await _recv_multiframe(client, avdtp, timeout)
+        peer_key = await _recv_registration_parcel(
+            client, avdtp, timeout, stage="exchange_public_keys", max_frames=4
+        )
         keys, encrypted_id = derive_registration_keys(private_key, peer_key, device_id)
     with _registration_stage("send_encrypted_device_id"):
         await send_parcel(CMD_SEND_DID, encrypted_id)
