@@ -101,6 +101,7 @@
         "description": "Scale {address}. Wake the scale and close Xiaomi Home. Use only a scale you own and have put into pairing mode. Registration creates new keys and may disconnect Xiaomi Home, invalidate existing integrations or require a reset. Resetting can remove existing profiles or measurements. This is experimental and may not work on your firmware.",
         "data": {
           "name": "Name",
+          "existing_keys": "Use existing keys instead (choose QR import or manual entry)",
           "confirm": "I understand that pairing may replace the existing keys"
         }
       }

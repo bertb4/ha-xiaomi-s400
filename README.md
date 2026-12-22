@@ -79,6 +79,12 @@ To check Xiaomi's firmware catalog, open the integration's menu → **Reconfigur
 
 This experimental branch has not been tested against physical hardware. Registering locally does not yet provision user profiles or synchronize the scale clock; full after-weigh-in functionality on a factory-reset scale remains unverified.
 
+### Recovering interrupted v2 setup
+
+If setup stops after QR approval, check the selected Xiaomi account and region before trying to register again. A timeout can leave the scale linked to Xiaomi before Home Assistant has verified a fresh login. Cancelling setup cannot undo a completed cloud request.
+
+If Xiaomi Home lists the scale, restart setup. If the pairing screen appears, select **Use existing keys instead**, then choose the QR import or manual entry option. This skips registration even if Home Assistant still has an older unbound advertisement. If the scale and account disagree about whether it is bound, preserve the current state and record the failed step from the integration logs. Avoid sharing QR links, raw Bluetooth data or credentials.
+
 ## Modes
 
 The scale only stores its own evaluation of a weigh-in (body composition, body score) and only broadcasts the heart rate when **no app is connected** while you weigh in. A connected client receives just weight and impedance. So the integration has two modes. Change it from the integration's **Configure** button:

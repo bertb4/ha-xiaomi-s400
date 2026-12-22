@@ -193,3 +193,18 @@ def test_parse_final_unidentified() -> None:
     ev = parse_payload(csv_plaintext(real))
     assert ev.profile_id is None
     assert ev.weight_kg == pytest.approx(82.1)
+
+
+@pytest.mark.parametrize("packets", [
+    [bytes.fromhex("0000000dffff")],
+    [bytes.fromhex("0000000d0100"), bytes.fromhex("0200") + bytes(16)],
+])
+async def test_malformed_login_transfer(packets):
+    from unittest.mock import AsyncMock
+    from custom_components.xiaomi_s400.s400.auth import AuthError, _recv_multiframe
+
+    queue = asyncio.Queue()
+    for packet in packets:
+        queue.put_nowait(packet)
+    with pytest.raises(AuthError):
+        await _recv_multiframe(AsyncMock(), queue, 0.1, bytes.fromhex("0000000d0100"))

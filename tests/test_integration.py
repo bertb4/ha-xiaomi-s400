@@ -684,7 +684,7 @@ async def test_local_pair_server_binding(hass: HomeAssistant):
     assert flow._local_error == "local_pair_server_binding"
 
 
-@pytest.mark.parametrize("failure", [None, "cancel", "qr", "signature", "login"])
+@pytest.mark.parametrize("failure", [None, "cancel", "qr", "signature", "login", "disconnect", "timeout", "changed", "early"])
 async def test_provision_v2(hass, failure):
     """Drive discovery, QR, registration and a separate authenticated login."""
     from base64 import b64encode
@@ -709,6 +709,8 @@ async def test_provision_v2(hass, failure):
         async def write_gatt_char(self, uuid, data, response=False):
             if uuid == UPNP and data == CMD_GET_INFO:
                 self.parcel(bytes.fromhex("02000000"))
+                if failure == "early" and len(connections) == 2:
+                    self.notify(UPNP, CFM_REGISTER_OK)
             elif uuid == UPNP and data == CMD_AUTH:
                 self.authorized = True
             elif data in (bytes.fromhex("000000000600"), bytes.fromhex("000000070600")):
@@ -737,6 +739,8 @@ async def test_provision_v2(hass, failure):
 
     scale = Scale(missing_id=True)
     scale.disconnect = AsyncMock()
+    if failure == "disconnect":
+        scale.disconnect.side_effect = [None, RuntimeError("sensitive disconnect")]
     connections = []
 
     async def connect(*args, **kwargs):
@@ -757,6 +761,8 @@ async def test_provision_v2(hass, failure):
             assert data["mac"] == ADDRESS
             return {"code": 0, "result": {"did": did}}
         assert path == "/v2/device/ble_standard_bind" and data["did"] == did
+        if failure == "timeout":
+            raise TimeoutError("sensitive response")
         return {"code": 0, "result": {
             "success": True, "utc": utc, "cloud_cert": b64encode(certificate).decode(),
             "cloud_sign": "!" if failure == "signature" else b64encode(signature).decode(),
@@ -796,8 +802,9 @@ async def test_provision_v2(hass, failure):
         cloud.start_qr_login.assert_not_awaited()
         qr = await manager.async_configure(fid, {"region": "de", "confirm": True})
         assert qr["progress_action"] == "bind_scan" and not paths
+        if failure == "changed":
+            sighting.service_data[MIBEACON_UUID] = bytes.fromhex("3059d53b00")
         if failure == "cancel":
-            await asyncio.sleep(0)
             manager.async_abort(fid)
             await hass.async_block_till_done()
             session.return_value.detach.assert_called_once()
@@ -807,15 +814,48 @@ async def test_provision_v2(hass, failure):
         await hass.async_block_till_done()
         result = await manager.async_configure(fid)
         session.return_value.detach.assert_called_once()
-        assert paths == ([] if failure == "qr" else ["/device/bltapplydid", "/v2/device/ble_standard_bind"])
+        assert paths == ([] if failure in ("qr", "changed", "early") else ["/device/bltapplydid", "/v2/device/ble_standard_bind"])
         if failure:
-            if failure == "qr":
+            if failure in ("qr", "changed", "early"):
                 assert result["type"] is FlowResultType.FORM and result["errors"]
             else:
                 assert result["type"] is FlowResultType.ABORT and result["reason"] == "binding_incomplete"
             assert not hass.config_entries.async_entries(DOMAIN)
-            assert scale.authorized == (failure == "login")
+            assert scale.authorized == (failure in ("login", "disconnect"))
+            if failure == "disconnect":
+                assert len(connections) == 2
         else:
             assert result["type"] is FlowResultType.CREATE_ENTRY
             assert set(result["data"]) == {"name", "address", "token", "bindkey"}
             assert len(connections) == 3 and scale.confirmed
+
+
+async def test_existing_keys_recovery_skips_registration(hass):
+    from custom_components.xiaomi_s400.config_flow import S400ConfigFlow
+
+    flow = S400ConfigFlow()
+    flow.hass = hass
+    with patch.object(flow, "_async_local_pair") as register:
+        result = await flow.async_step_local_pair({"existing_keys": True, "confirm": True})
+        assert result["type"] is FlowResultType.MENU
+        assert {"cloud", "credentials"} <= set(result["menu_options"])
+        register.assert_not_awaited()
+
+
+async def test_qr_start_error_scrubs_session(hass, caplog):
+    from custom_components.xiaomi_s400.config_flow import S400ConfigFlow
+
+    flow = S400ConfigFlow()
+    flow.hass = hass
+    flow._address = ADDRESS
+    module = "custom_components.xiaomi_s400.config_flow"
+    with (
+        patch(module + ".async_create_clientsession") as session,
+        patch(module + ".XiaomiCloud.start_qr_login", side_effect=RuntimeError("private qr response")),
+    ):
+        result = await flow.async_step_cloud()
+        assert result["errors"]["base"] == "cloud_failed"
+        assert "private qr response" not in caplog.text
+        session.return_value.cookie_jar.clear.assert_called_once()
+        session.return_value.detach.assert_called_once()
+        assert flow._qr_session is None

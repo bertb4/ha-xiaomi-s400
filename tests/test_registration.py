@@ -100,7 +100,7 @@ class RegistrationTests(unittest.IsolatedAsyncioTestCase):
             writes = []
             with self.assertRaises(RegistrationError) as caught:
                 await register(VersionTwoScale(missing_id=missing), timeout=1)
-            self.assertEqual(caught.exception.stage, "server_binding")
+            self.assertEqual(caught.exception.stage, "server_binding" if missing else "get_device_info")
             self.assertEqual(writes, [CMD_GET_INFO, RCV_RDY, RCV_OK])
 
     async def test_id_readiness_timeout(self):

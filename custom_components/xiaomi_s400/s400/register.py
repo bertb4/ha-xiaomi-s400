@@ -47,7 +47,7 @@ async def _recv_registration_parcel(
 ) -> bytes:
     """Require a complete ordered transfer before trusting an absent device ID."""
     header = await _wait(queue, timeout)
-    if len(header) != 6 or header[:3] != b"\0\0\0":
+    if len(header) != 6 or header[:3] != b"\0\0\0" or (stage == "get_device_info" and header[3] != 0):
         raise RegistrationError(stage, "invalid transfer header")
     count = int.from_bytes(header[4:6], "little")
     if not 1 <= count <= max_frames:
@@ -137,9 +137,11 @@ async def register(client: Any, timeout: float = 8.0, *, authorize: Authorize | 
         version = int.from_bytes(info[:2], "little")
         if version > 2 or info[2]:
             raise RegistrationError("get_device_info", "unsupported version or pairing capabilities")
+        if version == 2 and info != bytes.fromhex("02000000"):
+            raise RegistrationError("get_device_info", "expected an unbound version 2 scale")
         if version == 2 and authorize is None:
             raise RegistrationError("server_binding", "version 2 uses Xiaomi Home server binding")
-        if authorize is not None and (version != 2 or info != bytes.fromhex("02000000")):
+        if authorize is not None and version != 2:
             raise RegistrationError("get_device_info", "expected an unbound version 2 scale")
         if len(info) == 24 and not any(info[4:]):
             raise RegistrationError("get_device_info", "empty device identifier")
@@ -172,6 +174,8 @@ async def register(client: Any, timeout: float = 8.0, *, authorize: Authorize | 
             client, avdtp, timeout, stage="exchange_public_keys", max_frames=4
         )
         keys, setup_key = _derive_material(private_key, peer_key)
+    if not upnp.empty():
+        raise RegistrationError("exchange_public_keys", "unexpected early registration result")
     if authorize is not None:
         with _registration_stage("cloud_binding"):
             async with asyncio.timeout(25):
@@ -185,6 +189,8 @@ async def register(client: Any, timeout: float = 8.0, *, authorize: Authorize | 
         if authorize is None:
             await send_parcel("send_encrypted_device_id", CMD_SEND_DID, encrypted)
         else:
+            if not upnp.empty():
+                raise RegistrationError("cloud_binding", "unexpected registration result during cloud binding")
             # The v2 app signals server success before sending both parcels.
             await _write(client, UPNP, CMD_AUTH)
             await send_parcel("send_encrypted_device_id", bytes.fromhex("000000000600"), encrypted)

@@ -11,6 +11,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import random
 import string
 import time
@@ -18,6 +19,7 @@ from dataclasses import dataclass
 from typing import Any
 
 import aiohttp
+from yarl import URL
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -60,6 +62,20 @@ def _loads(text: str) -> dict[str, Any]:
     return json.loads(text.replace("&&&START&&&", ""))
 
 
+def _login_url(value: str, *, callback: bool = False) -> str:
+    """Validate server-provided destinations before rendering or requesting them."""
+    if not isinstance(value, str) or any(c.isspace() or c in "()<>\\" for c in value):
+        raise CloudError("Invalid Xiaomi login URL")
+    url = URL(value)
+    host = url.raw_host or ""
+    trusted = host == "sts.api.io.mi.com" if callback else (
+        host == "xiaomi.com" or host.endswith(".xiaomi.com") or host == "mi.com" or host.endswith(".mi.com")
+    )
+    if url.scheme != "https" or not trusted or url.user is not None or url.port != 443:
+        raise CloudError("Unexpected Xiaomi login destination")
+    return value
+
+
 class XiaomiCloud:
     """One QR login session against account.xiaomi.com."""
 
@@ -86,24 +102,27 @@ class XiaomiCloud:
             "_locale": "en_GB",
             "_dc": str(int(time.time() * 1000)),
         }
-        async with self._session.get("https://account.xiaomi.com/longPolling/loginUrl", params=params) as resp:
+        async with self._session.get("https://account.xiaomi.com/longPolling/loginUrl", params=params, allow_redirects=False, timeout=aiohttp.ClientTimeout(total=20)) as resp:
             if resp.status != 200:
                 raise CloudError(f"loginUrl HTTP {resp.status}")
             data = _loads(await resp.text())
         if "qr" not in data:
             raise CloudError("no QR code in loginUrl response")
-        self.qr_image_url = data["qr"]
-        self.login_url = data["loginUrl"]
-        self._lp_url = data["lp"]
+        self.qr_image_url = _login_url(data["qr"])
+        self.login_url = _login_url(data["loginUrl"])
+        self._lp_url = _login_url(data["lp"])
         self._timeout = float(data.get("timeout", 300))
+        if not 0 < self._timeout <= 300:
+            self._timeout = 300
 
     async def wait_for_scan(self) -> None:
         """Long-poll until the QR code is scanned and approved in the Xiaomi Home app."""
         deadline = time.monotonic() + self._timeout
-        while True:
+        while time.monotonic() < deadline:
             try:
                 async with self._session.get(
-                    self._lp_url, timeout=aiohttp.ClientTimeout(total=None, sock_read=POLL_TIMEOUT)
+                    self._lp_url, allow_redirects=False,
+                    timeout=aiohttp.ClientTimeout(total=min(POLL_TIMEOUT, deadline - time.monotonic()))
                 ) as resp:
                     text = await resp.text()
                     _LOGGER.debug("QR long-poll: HTTP %s, %d bytes", resp.status, len(text))
@@ -115,17 +134,18 @@ class XiaomiCloud:
             if time.monotonic() > deadline:
                 raise CloudError("QR code expired")
             await asyncio.sleep(1)
+        else:
+            raise CloudError("QR code expired")
         self._user_id = str(data["userId"])
         self._ssecurity = data["ssecurity"]
         async with self._session.get(
-            data["location"], headers={"content-type": "application/x-www-form-urlencoded"}
+            _login_url(data["location"], callback=True), allow_redirects=False,
+            timeout=aiohttp.ClientTimeout(total=20), headers={"content-type": "application/x-www-form-urlencoded"}
         ) as resp:
-            if resp.status != 200:
+            if resp.status not in (200, 302, 303):
                 raise CloudError(f"service token HTTP {resp.status}")
             cookie = resp.cookies.get("serviceToken")
-        if cookie is None:
-            cookie = next((c for c in self._session.cookie_jar if c.key == "serviceToken"), None)
-        if cookie is None:
+        if cookie is None or not cookie.value:
             raise CloudError("no service token")
         self._service_token = cookie.value
 
@@ -142,6 +162,8 @@ class XiaomiCloud:
         return base64.b64encode(hashlib.sha1("&".join(parts).encode()).digest()).decode()
 
     async def _call(self, server: str, path: str, data: dict[str, Any]) -> dict[str, Any] | None:
+        if server not in SERVERS or not self._service_token or not self._user_id or not self._ssecurity:
+            raise CloudError("Invalid cloud session or region")
         url = "https://" + ("" if server == "cn" else f"{server}.") + "api.io.mi.com/app" + path
         nonce = base64.b64encode(os.urandom(8) + int(time.time() / 60).to_bytes(4, "big")).decode()
         signed_nonce = self._signed_nonce(nonce)
@@ -166,7 +188,10 @@ class XiaomiCloud:
             "locale": "en_GB",
             "channel": "MI_APP_STORE",
         }
-        async with self._session.post(url, headers=headers, cookies=cookies, params=params) as resp:
+        async with self._session.post(
+            url, headers=headers, cookies=cookies, data=params, allow_redirects=False,
+            timeout=aiohttp.ClientTimeout(total=15),
+        ) as resp:
             if resp.status != 200:
                 _LOGGER.debug("%s %s: HTTP %s", server, path, resp.status)
                 return None
@@ -184,11 +209,11 @@ class XiaomiCloud:
         response = await self._call(server, "/device/bltapplydid", {
             "mac": address, "model": "yunmai.scales.ms104", "token": token.hex(),
         })
-        if not isinstance(response, dict) or response.get("code") != 0:
+        if not isinstance(response, dict) or type(response.get("code")) is not int or response["code"] != 0:
             raise CloudError("Device ID allocation failed")
         result = response.get("result")
         did = result.get("did") if isinstance(result, dict) else result
-        if not isinstance(did, str) or not did.startswith("blt.") or not did.isascii() or not 4 < len(did) <= 20:
+        if not isinstance(did, str) or not re.fullmatch(r"blt\.[A-Za-z0-9._-]{1,16}", did):
             raise CloudError("Invalid device ID")
         response = await self._call(server, "/v2/device/ble_standard_bind", {
             "did": did, "token": token.hex(), "beacon_key": bindkey.hex(),
@@ -197,7 +222,7 @@ class XiaomiCloud:
                 {"type": "prop", "key": "smac", "value": address},
             ],
         })
-        if not isinstance(response, dict) or response.get("code") != 0:
+        if not isinstance(response, dict) or type(response.get("code")) is not int or response["code"] != 0:
             raise CloudError("Server binding failed")
         result = response.get("result")
         if not isinstance(result, dict) or result.get("success") is not True:
@@ -225,7 +250,7 @@ class XiaomiCloud:
 
         # Xiaomi plugin SDK documents getLatestVersion(model) as /home/latest_version.
         response = await self._call(server, "/home/latest_version", {"model": model})
-        if not isinstance(response, dict) or response.get("code") != 0:
+        if not isinstance(response, dict) or type(response.get("code")) is not int or response["code"] != 0:
             return None
         result = response.get("result")
         if not isinstance(result, dict) or not isinstance(version := result.get("version"), str):

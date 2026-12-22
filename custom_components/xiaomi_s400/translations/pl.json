@@ -101,6 +101,7 @@
         "description": "Waga {address}. Wybudź wagę i zamknij Xiaomi Home. Używaj tylko własnej wagi w trybie parowania. Rejestracja tworzy nowe klucze i może odłączyć Xiaomi Home, unieważnić istniejące integracje lub wymagać resetu. Reset może usunąć profile lub pomiary. Funkcja eksperymentalna może nie działać z Twoim oprogramowaniem.",
         "data": {
           "name": "Nazwa",
+          "existing_keys": "Użyj istniejących kluczy (import przez QR lub wpisanie ręczne)",
           "confirm": "Rozumiem, że parowanie może zastąpić istniejące klucze"
         }
       }

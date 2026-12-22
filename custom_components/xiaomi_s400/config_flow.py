@@ -9,6 +9,7 @@ from collections.abc import Mapping
 from datetime import date
 from typing import Any
 
+from aiohttp import ClientSession
 import voluptuous as vol
 from bleak_retry_connector import BleakClientWithServiceCache, establish_connection
 from homeassistant.components import bluetooth
@@ -29,7 +30,7 @@ from homeassistant.core import callback
 from homeassistant.helpers import selector
 from homeassistant.helpers.aiohttp_client import async_create_clientsession
 
-from .cloud import SERVERS, CloudDevice, CloudError, XiaomiCloud
+from .cloud import SERVERS, CloudDevice, XiaomiCloud
 
 from .const import (
     CONF_BINDKEY,
@@ -106,6 +107,7 @@ class S400ConfigFlow(ConfigFlow, domain=DOMAIN):
     def __init__(self) -> None:
         self._discovered: dict[str, str] = {}
         self._address: str | None = None
+        self._qr_session: ClientSession | None = None
         self._cloud: XiaomiCloud | None = None
         self._cloud_task: asyncio.Task | None = None
         self._cloud_error: str | None = None
@@ -114,6 +116,7 @@ class S400ConfigFlow(ConfigFlow, domain=DOMAIN):
         self._local_error: str | None = None
         self._binding_cloud: XiaomiCloud | None = None
         self._binding_region = ""
+        self._binding_started = False
         self._local_stage = "discovery"
         self._local_name = "Xiaomi S400"
         self._fw_task: asyncio.Task | None = None
@@ -132,6 +135,30 @@ class S400ConfigFlow(ConfigFlow, domain=DOMAIN):
     @callback
     def async_get_options_flow(config_entry: ConfigEntry) -> OptionsFlow:
         return S400OptionsFlow()
+
+    def _release_qr(self, session: ClientSession) -> None:
+        if self._qr_session is session:
+            self._qr_session = None
+            session.cookie_jar.clear()
+            session.detach()
+
+    @callback
+    def async_remove(self) -> None:
+        """Release the session even when the progress task never started."""
+        if self._qr_session is not None:
+            self._release_qr(self._qr_session)
+        super().async_remove()
+
+    async def _start_qr(self) -> tuple[XiaomiCloud, ClientSession]:
+        session = async_create_clientsession(self.hass, auto_cleanup=False)
+        self._qr_session = session
+        try:
+            cloud = XiaomiCloud(session)
+            await cloud.start_qr_login()
+            return cloud, session
+        except BaseException:
+            self._release_qr(session)
+            raise
 
     async def async_step_bluetooth(self, discovery_info: BluetoothServiceInfoBleak) -> ConfigFlowResult:
         if not is_s400(discovery_info):
@@ -200,7 +227,9 @@ class S400ConfigFlow(ConfigFlow, domain=DOMAIN):
             info for info in async_discovered_service_info(self.hass, connectable=False)
             if info.address.upper() == self._address
         ]
-        ready = any(is_pairing(info) for info in active)
+        ready = bool(active) and all(is_pairing(info) for info in active)
+        if any(is_s400(info) and info.service_data[MIBEACON_UUID][1] & 1 for info in all_sightings):
+            ready = False
         device = bluetooth.async_ble_device_from_address(
             self.hass, self._address, connectable=True
         )
@@ -252,11 +281,14 @@ class S400ConfigFlow(ConfigFlow, domain=DOMAIN):
                 max_attempts=1,
             )
 
-        async def disconnect(client):
+        async def disconnect(client) -> bool:
             try:
-                await client.disconnect()
+                async with asyncio.timeout(5):
+                    await client.disconnect()
+                return not getattr(client, "is_connected", False)
             except Exception as err:  # noqa: BLE001 - preserve the original failure
                 _LOGGER.warning("Local pairing %s cleanup failed (%s)", self._local_stage, type(err).__name__)
+                return False
 
         async with asyncio.timeout(90):
             self._local_stage = "connect_registration"
@@ -271,12 +303,15 @@ class S400ConfigFlow(ConfigFlow, domain=DOMAIN):
                     address = self._address
 
                     async def authorize(keys: RegistrationKeys) -> tuple[bytes, bytes]:
+                        self._binding_started = True
                         return await cloud.provision_s400(self._binding_region, address, keys.token, keys.bindkey)
 
                     keys = await register(client, authorize=authorize)
                 _LOGGER.info("Local pairing registration accepted; verifying persisted credentials next")
             finally:
-                await disconnect(client)
+                disconnected = await disconnect(client)
+            if not disconnected:
+                raise AuthError("Registration connection did not close")
             # New connection: confirm that the scale actually persisted the token.
             self._local_stage = "connect_verification"
             await asyncio.sleep(0.5)
@@ -293,6 +328,8 @@ class S400ConfigFlow(ConfigFlow, domain=DOMAIN):
         """Offer experimental local pairing only after explicit user consent."""
         errors: dict[str, str] = {}
         if user_input is not None:
+            if user_input.get("existing_keys"):
+                return await self.async_step_method()
             if not user_input["confirm"]:
                 errors["confirm"] = "pairing_confirmation"
             else:
@@ -306,6 +343,7 @@ class S400ConfigFlow(ConfigFlow, domain=DOMAIN):
             step_id="local_pair",
             data_schema=vol.Schema({
                 vol.Optional(CONF_NAME, default="Xiaomi S400"): str,
+                vol.Optional("existing_keys", default=False): bool,
                 vol.Required("confirm", default=False): bool,
             }),
             description_placeholders={"address": self._address or ""},
@@ -377,19 +415,16 @@ class S400ConfigFlow(ConfigFlow, domain=DOMAIN):
                 errors["confirm"] = "pairing_confirmation"
             else:
                 self._binding_region = user_input["region"]
-                session = async_create_clientsession(self.hass, auto_cleanup=False)
-                cloud = XiaomiCloud(session)
                 try:
-                    await cloud.start_qr_login()
-                except asyncio.CancelledError:
-                    session.detach()
-                    raise
+                    cloud, session = await self._start_qr()
                 except Exception:
-                    session.detach()
                     errors["base"] = "cloud_failed"
                 else:
                     self._binding_cloud = cloud
-                    self._local_task = self.hass.async_create_task(self._async_bind_v2(session))
+                    self._binding_started = False
+                    self._local_task = self.hass.async_create_task(self._async_bind_v2())
+                    # Also runs if cancelled before the coroutine starts.
+                    self._local_task.add_done_callback(lambda _: self._release_qr(session))
                     return await self.async_step_bind_qr()
         return self.async_show_form(
             step_id="bind_v2", errors=errors,
@@ -400,7 +435,7 @@ class S400ConfigFlow(ConfigFlow, domain=DOMAIN):
             }),
         )
 
-    async def _async_bind_v2(self, session: Any) -> RegistrationKeys | None:
+    async def _async_bind_v2(self) -> RegistrationKeys | None:
         assert self._binding_cloud is not None
         try:
             try:
@@ -409,12 +444,11 @@ class S400ConfigFlow(ConfigFlow, domain=DOMAIN):
                 self._local_error = "cloud_failed"
                 return None
             keys = await self._async_local_pair_safe()
-            if keys is None and self._local_stage in ("registration", "connect_verification", "login_verification"):
+            if keys is None and self._binding_started:
                 self._local_error = "binding_incomplete"
             return keys
         finally:
             self._binding_cloud = None
-            session.detach()
 
     async def async_step_bind_qr(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         assert self._local_task is not None
@@ -430,14 +464,14 @@ class S400ConfigFlow(ConfigFlow, domain=DOMAIN):
 
     async def async_step_cloud(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         if self._cloud_task is None:
-            self._cloud = XiaomiCloud(async_create_clientsession(self.hass))
             try:
-                await self._cloud.start_qr_login()
-            except (CloudError, OSError, ValueError) as err:
-                _LOGGER.warning("Xiaomi cloud login failed: %s", err)
+                self._cloud, session = await self._start_qr()
+            except Exception as err:
+                _LOGGER.warning("Xiaomi cloud login failed (%s)", type(err).__name__)
                 self._cloud_error = "cloud_failed"
                 return await self.async_step_cloud_result()
             self._cloud_task = self.hass.async_create_task(self._async_cloud_fetch())
+            self._cloud_task.add_done_callback(lambda _: self._release_qr(session))
         if not self._cloud_task.done():
             assert self._cloud is not None
             return self.async_show_progress(
@@ -459,7 +493,7 @@ class S400ConfigFlow(ConfigFlow, domain=DOMAIN):
                 if match := next((d for d in devices if d.mac == self._address and d.token), None):
                     break
         except Exception as err:  # noqa: BLE001 - always end the progress step, never leave it spinning
-            _LOGGER.warning("Xiaomi cloud login failed: %s", err, exc_info=not isinstance(err, CloudError))
+            _LOGGER.warning("Xiaomi cloud login failed (%s)", type(err).__name__)
             self._cloud_error = "cloud_failed"
             return
         if match is None:
@@ -474,6 +508,7 @@ class S400ConfigFlow(ConfigFlow, domain=DOMAIN):
     async def async_step_cloud_result(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """Continue to the keys form, filled in from the cloud (or with an error to enter them by hand)."""
         self._cloud_task = None
+        self._cloud = None
         return await getattr(self, f"async_step_{self._keys_step}")()
 
     def _cloud_errors(self) -> dict[str, str]:
@@ -546,13 +581,13 @@ class S400ConfigFlow(ConfigFlow, domain=DOMAIN):
         if user_input is not None:
             self._fw_model = user_input["firmware_model"]
             self._fw_region = user_input["firmware_region"]
-            self._fw_cloud = XiaomiCloud(async_create_clientsession(self.hass))
             try:
-                await self._fw_cloud.start_qr_login()
-            except Exception:  # noqa: BLE001
+                self._fw_cloud, session = await self._start_qr()
+            except Exception:
                 errors["base"] = "firmware_check_failed"
             else:
                 self._fw_task = self.hass.async_create_task(self._async_firmware_check())
+                self._fw_task.add_done_callback(lambda _: self._release_qr(session))
                 return await self.async_step_firmware_progress()
         if self._fw_error:
             errors["base"] = "firmware_check_failed"

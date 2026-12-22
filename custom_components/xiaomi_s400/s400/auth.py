@@ -76,15 +76,17 @@ async def _write_parcel(
         await asyncio.sleep(frame_delay)
 
 
-async def _recv_multiframe(client: Any, q: asyncio.Queue[bytes], timeout: float) -> bytes:
+async def _recv_multiframe(client: Any, q: asyncio.Queue[bytes], timeout: float, header: bytes) -> bytes:
     first = await _wait(q, timeout)
-    if len(first) < 6 or first[:3] != b"\x00\x00\x00":
+    if first != header:
         raise AuthError(f"unexpected first frame: {len(first)} bytes")
     expected = first[4] | (first[5] << 8)
     await _write(client, AVDTP, RCV_RDY)
     buf = b""
-    for _ in range(expected):
+    for index in range(1, expected + 1):
         frame = await _wait(q, timeout)
+        if not 3 <= len(frame) <= 20 or int.from_bytes(frame[:2], "little") != index:
+            raise AuthError("Invalid login fragment")
         buf += frame[2:]
     await _write(client, AVDTP, RCV_OK)
     return buf
@@ -107,13 +109,15 @@ async def login(client: Any, token: bytes, hub: NotifyHub, timeout: float = 8.0)
     if (ok := await _wait(avdtp_q, timeout)) != RCV_OK:
         raise AuthError(f"expected RCV_OK, got {len(ok)} bytes")
 
-    dev_rand = await _recv_multiframe(client, avdtp_q, timeout)
+    dev_rand = await _recv_multiframe(client, avdtp_q, timeout, bytes.fromhex("0000000d0100"))
     if len(dev_rand) != 16:
         raise AuthError(f"bad device rand length {len(dev_rand)}")
-    remote_info = await _recv_multiframe(client, avdtp_q, timeout)
+    remote_info = await _recv_multiframe(client, avdtp_q, timeout, bytes.fromhex("0000000c0200"))
+    if len(remote_info) != 32:
+        raise AuthError("Invalid login proof length")
 
     keys = derive_login_keys(token, app_rand, dev_rand)
-    if remote_info != hmac_sha256(keys.dev_key, dev_rand + app_rand):
+    if not secrets.compare_digest(remote_info, hmac_sha256(keys.dev_key, dev_rand + app_rand)):
         raise BadTokenError("HMAC mismatch: token is wrong or has rotated")
 
     our_info = hmac_sha256(keys.app_key, app_rand + dev_rand)
