@@ -14,10 +14,10 @@
   "dependencies": [
     "bluetooth_adapters"
   ],
-  "documentation": "https://github.com/snelstim/ha-xiaomi-s400",
+  "documentation": "https://github.com/bertb4/ha-xiaomi-s400",
   "integration_type": "device",
   "iot_class": "local_push",
-  "issue_tracker": "https://github.com/snelstim/ha-xiaomi-s400/issues",
+  "issue_tracker": "https://github.com/bertb4/ha-xiaomi-s400/issues",
   "requirements": [],
-  "version": "0.5.8"
+  "version": "0.5.9"
 }

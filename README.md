@@ -50,7 +50,7 @@ It logs in to the scale over Bluetooth instead of only listening to its broadcas
 
 ### HACS
 
-1. HACS → ⋮ → **Custom repositories**. Add `https://github.com/snelstim/ha-xiaomi-s400` with type **Integration**.
+1. HACS → ⋮ → **Custom repositories**. Add `https://github.com/bertb4/ha-xiaomi-s400` with type **Integration**.
 2. Install **Xiaomi S400** and restart Home Assistant.
 
 ### Manual
