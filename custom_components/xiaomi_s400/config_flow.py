@@ -112,6 +112,8 @@ class S400ConfigFlow(ConfigFlow, domain=DOMAIN):
         self._prefill: dict[str, Any] = {}
         self._local_task: asyncio.Task | None = None
         self._local_error: str | None = None
+        self._binding_cloud: XiaomiCloud | None = None
+        self._binding_region = ""
         self._local_stage = "discovery"
         self._local_name = "Xiaomi S400"
         self._fw_task: asyncio.Task | None = None
@@ -226,6 +228,11 @@ class S400ConfigFlow(ConfigFlow, domain=DOMAIN):
         if not active or device is None:
             self._local_error = "local_pair_no_adapter"
             raise AuthError("No connectable sighting or active Bluetooth device")
+        if self._binding_cloud is not None:
+            ready = ready and all(
+                is_pairing(info) and info.service_data[MIBEACON_UUID][2:4] == bytes.fromhex("d53b")
+                for info in active
+            )
         if not ready:
             self._local_error = "local_pair_not_ready"
             raise AuthError("No supported unbound MiBeacon advertisement in active discovery cache")
@@ -257,7 +264,16 @@ class S400ConfigFlow(ConfigFlow, domain=DOMAIN):
             try:
                 self._local_stage = "registration"
                 _LOGGER.info("Local pairing connected; beginning registration handshake")
-                keys = await register(client)
+                if self._binding_cloud is None:
+                    keys = await register(client)
+                else:
+                    cloud = self._binding_cloud
+                    address = self._address
+
+                    async def authorize(keys: RegistrationKeys) -> tuple[bytes, bytes]:
+                        return await cloud.provision_s400(self._binding_region, address, keys.token, keys.bindkey)
+
+                    keys = await register(client, authorize=authorize)
                 _LOGGER.info("Local pairing registration accepted; verifying persisted credentials next")
             finally:
                 await disconnect(client)
@@ -340,12 +356,74 @@ class S400ConfigFlow(ConfigFlow, domain=DOMAIN):
         keys = self._local_task.result()
         self._local_task = None
         if keys is None:
+            if self._local_error == "binding_incomplete":
+                return self.async_abort(reason="binding_incomplete")
+            if self._local_error == "local_pair_server_binding":
+                self._local_error = None
+                return await self.async_step_bind_v2()
             self._local_error = self._local_error or "local_pair_failed"
             return await self.async_step_local_pair()
         return self.async_create_entry(
             title=self._local_name,
             data={CONF_ADDRESS: self._address, CONF_NAME: self._local_name,
                   CONF_TOKEN: keys.token.hex(), CONF_BINDKEY: keys.bindkey.hex()},
+        )
+
+    async def async_step_bind_v2(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """Require separate consent for account binding, even after local pairing consent."""
+        errors = {}
+        if user_input is not None:
+            if not user_input["confirm"]:
+                errors["confirm"] = "pairing_confirmation"
+            else:
+                self._binding_region = user_input["region"]
+                session = async_create_clientsession(self.hass, auto_cleanup=False)
+                cloud = XiaomiCloud(session)
+                try:
+                    await cloud.start_qr_login()
+                except asyncio.CancelledError:
+                    session.detach()
+                    raise
+                except Exception:
+                    session.detach()
+                    errors["base"] = "cloud_failed"
+                else:
+                    self._binding_cloud = cloud
+                    self._local_task = self.hass.async_create_task(self._async_bind_v2(session))
+                    return await self.async_step_bind_qr()
+        return self.async_show_form(
+            step_id="bind_v2", errors=errors,
+            description_placeholders={"address": self._address or ""},
+            data_schema=vol.Schema({
+                vol.Required("region"): selector.SelectSelector(selector.SelectSelectorConfig(options=SERVERS)),
+                vol.Required("confirm", default=False): bool,
+            }),
+        )
+
+    async def _async_bind_v2(self, session: Any) -> RegistrationKeys | None:
+        assert self._binding_cloud is not None
+        try:
+            try:
+                await self._binding_cloud.wait_for_scan()
+            except Exception:
+                self._local_error = "cloud_failed"
+                return None
+            keys = await self._async_local_pair_safe()
+            if keys is None and self._local_stage in ("registration", "connect_verification", "login_verification"):
+                self._local_error = "binding_incomplete"
+            return keys
+        finally:
+            self._binding_cloud = None
+            session.detach()
+
+    async def async_step_bind_qr(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        assert self._local_task is not None
+        if self._local_task.done():
+            return self.async_show_progress_done(next_step_id="local_pair_result")
+        assert self._binding_cloud is not None
+        return self.async_show_progress(
+            step_id="bind_qr", progress_action="bind_scan", progress_task=self._local_task,
+            description_placeholders={"qr": self._binding_cloud.qr_image_url, "url": self._binding_cloud.login_url},
         )
 
     # ---- Xiaomi cloud QR login -------------------------------------------

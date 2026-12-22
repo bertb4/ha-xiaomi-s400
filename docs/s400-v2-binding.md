@@ -39,33 +39,26 @@ The version-2 authorization plaintext has 88 bytes:
 | 84 | 4 | UTC timestamp, little-endian |
 
 The app encrypts this payload with the derived DID encryption key, a 12-byte
-all-zero nonce and AAD `devID`. Its encryption helper appends a four-byte
+nonce containing consecutive bytes from `0x10` to `0x1B` and AAD `devID`. Its encryption helper appends a four-byte
 authentication tag. The legacy protocol sends an encrypted 20-byte DID using
-a different nonce. At the integration's 18-byte fragmentation size, the
-92-byte v2 authorization ciphertext would require six fragments.
+the same nonce layout. At the integration's 18-byte fragmentation size, the
+92-byte v2 authorization ciphertext requires six fragments.
+The app sends the successful binding command before the encrypted parcel,
+then sends the decoded cloud certificate as a separate type-7 transfer and
+waits for the scale to confirm registration.
 
 Relevant obfuscated classes in this APK include the standard-auth connector
 (`OooOO0`), its callback `j91` in `classes10.dex`, the networking methods
 in `nza` in `classes2.dex`, and the AES helper `a1i` in `classes7.dex`.
 These names may change across builds.
 
-## Home Assistant implementation options
+## Home Assistant implementation
 
-The existing Xiaomi Cloud QR login and signed request implementation in
-`cloud.py` provides a possible foundation for reproducing the app's two
-binding requests inside Home Assistant. The integration would need to:
-
-1. Establish an authenticated cloud session with the user's explicit consent
-   to register the scale.
-2. Derive fresh credentials over BLE and allocate a DID with Xiaomi Cloud.
-3. Request and validate the version-2 authorization payload.
-4. Encrypt and transfer it, check the device's result, and verify login on
-   a new BLE connection before saving credentials.
-
-This would remove the Android app requirement while retaining Xiaomi as the
-provisioning authority. Measurements could continue locally afterward. The
-exact server parameters, BLE completion sequence and account behavior still
-need validation against a real registration.
+The experimental QR setup uses the owner's default home in one selected
+region. It assumes the device MAC for the server's `smac` property. The app
+reads this property from its BLE device cache. The cloud request fields and
+BLE sequence have been tested with mocks only. Setup saves the BLE token and
+bindkey after a fresh login and discards the temporary cloud session.
 
 Fully offline registration would require a supported offline provisioning
 path or a firmware implementation that does not require the cloud signature.

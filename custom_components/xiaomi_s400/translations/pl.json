@@ -85,6 +85,17 @@
           "firmware_region": "Region konta Xiaomi"
         }
       },
+      "bind_v2": {
+        "title": "Jednorazowa rejestracja S400 w Xiaomi Cloud",
+        "description": "Eksperymentalna rejestracja v2 wagi {address} (S400 ms104, produkt 0x3BD5). Wybierz region konta Xiaomi. Zatwierdzenie powiąże wagę z kontem i prześle nowe klucze do Xiaomi. Klucze mogą się zmienić nawet przy nieudanej konfiguracji. Home Assistant zapisze tylko dane BLE i pobierze pomiary przez Bluetooth.",
+        "data": {
+          "region": "Region konta Xiaomi",
+          "confirm": "To moja niesparowana waga i zezwalam na rejestrację w Xiaomi Cloud"
+        }
+      },
+      "bind_qr": {
+        "title": "Jednorazowa rejestracja S400 w Xiaomi Cloud"
+      },
       "local_pair": {
         "title": "Bezpośrednie parowanie Bluetooth (eksperymentalne)",
         "description": "Waga {address}. Wybudź wagę i zamknij Xiaomi Home. Używaj tylko własnej wagi w trybie parowania. Rejestracja tworzy nowe klucze i może odłączyć Xiaomi Home, unieważnić istniejące integracje lub wymagać resetu. Reset może usunąć profile lub pomiary. Funkcja eksperymentalna może nie działać z Twoim oprogramowaniem.",
@@ -95,6 +106,7 @@
       }
     },
     "progress": {
+      "bind_scan": "Zeskanuj kod w Xiaomi Home i zatwierdź logowanie, aby zarejestrować wagę. Nie pozwól wadze zasnąć podczas weryfikacji Bluetooth.\n\n![QR]({qr})\n\n[Otwórz stronę logowania]({url})",
       "scan_qr": "Otwórz **Xiaomi Home** na telefonie, stuknij ikonę skanowania, zeskanuj kod i zatwierdź logowanie. Użyj konta, do którego dodana jest waga.\n\n![Kod QR]({qr})\n\nKod się nie wyświetla? [Otwórz stronę logowania]({url}). Klucze są tylko odczytywane, nic nie jest zmieniane na koncie.",
       "local_pairing": "Łączenie z niezarejestrowaną wagą i weryfikacja nowych kluczy. Nie pozwól wadze zasnąć.",
       "firmware_qr": "Zeskanuj kod i zatwierdź logowanie Xiaomi, aby sprawdzić katalog oprogramowania wybranego modelu. Klucze wagi nie będą odczytywane ani zmieniane.\n\n![Kod QR]({qr})\n\n[Otwórz stronę logowania]({url})."
@@ -119,6 +131,7 @@
       "firmware_check_failed": "Nie udało się odczytać wersji z Xiaomi. Dostępność aktualizacji jest nieznana."
     },
     "abort": {
+      "binding_incomplete": "Rejestracja lub weryfikacja Bluetooth nie powiodła się. Sprawdź w Xiaomi Home, czy waga jest już powiązana z kontem. Jeśli tak, rozpocznij konfigurację ponownie i zaimportuj klucze. Szczegóły znajdziesz w dzienniku Home Assistanta.",
       "already_configured": "Ta waga jest już skonfigurowana",
       "not_supported": "To urządzenie nie jest wagą Xiaomi S400",
       "reauth_successful": "Token zaktualizowany",

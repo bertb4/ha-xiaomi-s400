@@ -682,3 +682,140 @@ async def test_local_pair_server_binding(hass: HomeAssistant):
     with patch.object(flow, "_async_local_pair", side_effect=error):
         assert await flow._async_local_pair_safe() is None
     assert flow._local_error == "local_pair_server_binding"
+
+
+@pytest.mark.parametrize("failure", [None, "cancel", "qr", "signature", "login"])
+async def test_provision_v2(hass, failure):
+    """Drive discovery, QR, registration and a separate authenticated login."""
+    from base64 import b64encode
+    from types import SimpleNamespace
+    from cryptography.hazmat.primitives.ciphers.aead import AESCCM
+    from custom_components.xiaomi_s400.cloud import XiaomiCloud, CloudError
+    from custom_components.xiaomi_s400.const import MIBEACON_UUID
+    from custom_components.xiaomi_s400.s400.protocol import (
+        UPNP, AVDTP, CMD_GET_INFO, CMD_AUTH, RCV_RDY, RCV_OK, CFM_REGISTER_OK,
+    )
+    from .test_registration import FakeRegistration
+
+    certificate = bytes(range(100))
+    signature = bytes(range(64))
+    did = "blt.3.example"
+    utc = 1700000000
+
+    class Scale(FakeRegistration):
+        authorized = False
+        received = False
+
+        async def write_gatt_char(self, uuid, data, response=False):
+            if uuid == UPNP and data == CMD_GET_INFO:
+                self.parcel(bytes.fromhex("02000000"))
+            elif uuid == UPNP and data == CMD_AUTH:
+                self.authorized = True
+            elif data in (bytes.fromhex("000000000600"), bytes.fromhex("000000070600")):
+                assert self.authorized
+                self.kind = data[3]
+                self.frames = []
+                self.notify(AVDTP, RCV_RDY)
+            elif getattr(self, "kind", None) is not None:
+                assert int.from_bytes(data[:2], "little") == len(self.frames) + 1
+                self.frames.append(data[2:])
+                if len(self.frames) == 6:
+                    payload = b"".join(self.frames)
+                    if self.kind == 0:
+                        plain = AESCCM(self.material[28:44], tag_length=4).decrypt(
+                            bytes(range(16, 28)), payload, b"devID")
+                        assert plain == did.encode().rjust(20, bytes(1)) + signature + utc.to_bytes(4, "little")
+                        self.received = True
+                    else:
+                        assert self.received and payload == certificate
+                        self.confirmed = True
+                        self.notify(UPNP, CFM_REGISTER_OK)
+                    self.kind = None
+                    self.notify(AVDTP, RCV_OK)
+            else:
+                await super().write_gatt_char(uuid, data, response)
+
+    scale = Scale(missing_id=True)
+    scale.disconnect = AsyncMock()
+    connections = []
+
+    async def connect(*args, **kwargs):
+        connections.append(True)
+        if len(connections) < 3:
+            return scale
+        assert scale.confirmed
+        fresh = FakeScale(bytes(12) if failure == "login" else scale.material[:12])
+        fresh.disconnect = AsyncMock()
+        return fresh
+
+    paths = []
+
+    async def request(region, path, data):
+        assert region == "de"
+        paths.append(path)
+        if path == "/device/bltapplydid":
+            assert data["mac"] == ADDRESS
+            return {"code": 0, "result": {"did": did}}
+        assert path == "/v2/device/ble_standard_bind" and data["did"] == did
+        return {"code": 0, "result": {
+            "success": True, "utc": utc, "cloud_cert": b64encode(certificate).decode(),
+            "cloud_sign": "!" if failure == "signature" else b64encode(signature).decode(),
+        }}
+
+    scanned = asyncio.Event()
+
+    async def scan():
+        await scanned.wait()
+        if failure == "qr":
+            raise CloudError()
+
+    cloud = XiaomiCloud(MagicMock())
+    cloud.start_qr_login = AsyncMock()
+    cloud.wait_for_scan = scan
+    cloud._call = request
+    sighting = SimpleNamespace(name="S400", address=ADDRESS, connectable=True,
+                               service_data={MIBEACON_UUID: bytes.fromhex("3058d53b00")})
+    module = "custom_components.xiaomi_s400.config_flow"
+    manager = hass.config_entries.flow
+    with (
+        patch(module + ".async_discovered_service_info", return_value=[sighting]),
+        patch(module + ".bluetooth.async_ble_device_from_address", return_value=object()),
+        patch(module + ".establish_connection", side_effect=connect),
+        patch(module + ".XiaomiCloud", return_value=cloud),
+        patch(module + ".async_create_clientsession") as session,
+        patch("custom_components.xiaomi_s400.async_setup_entry", return_value=True),
+    ):
+        flow = await manager.async_init(DOMAIN, context={"source": SOURCE_USER})
+        fid = flow["flow_id"]
+        await manager.async_configure(fid, {CONF_ADDRESS: ADDRESS})
+        await manager.async_configure(fid, {"confirm": True})
+        await hass.async_block_till_done()
+        form = await manager.async_configure(fid)
+        assert form["step_id"] == "bind_v2"
+        await manager.async_configure(fid, {"region": "de", "confirm": False})
+        cloud.start_qr_login.assert_not_awaited()
+        qr = await manager.async_configure(fid, {"region": "de", "confirm": True})
+        assert qr["progress_action"] == "bind_scan" and not paths
+        if failure == "cancel":
+            await asyncio.sleep(0)
+            manager.async_abort(fid)
+            await hass.async_block_till_done()
+            session.return_value.detach.assert_called_once()
+            assert not paths and len(connections) == 1
+            return
+        scanned.set()
+        await hass.async_block_till_done()
+        result = await manager.async_configure(fid)
+        session.return_value.detach.assert_called_once()
+        assert paths == ([] if failure == "qr" else ["/device/bltapplydid", "/v2/device/ble_standard_bind"])
+        if failure:
+            if failure == "qr":
+                assert result["type"] is FlowResultType.FORM and result["errors"]
+            else:
+                assert result["type"] is FlowResultType.ABORT and result["reason"] == "binding_incomplete"
+            assert not hass.config_entries.async_entries(DOMAIN)
+            assert scale.authorized == (failure == "login")
+        else:
+            assert result["type"] is FlowResultType.CREATE_ENTRY
+            assert set(result["data"]) == {"name", "address", "token", "bindkey"}
+            assert len(connections) == 3 and scale.confirmed

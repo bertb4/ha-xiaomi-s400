@@ -85,6 +85,17 @@
           "firmware_region": "Xiaomi account region"
         }
       },
+      "bind_v2": {
+        "title": "Register S400 with Xiaomi Cloud once",
+        "description": "Experimental v2 setup for {address} (S400 ms104, product 0x3BD5). Choose your Xiaomi account region. Approval binds the scale to that account and sends its new keys to Xiaomi. Existing keys may change even if setup fails. Home Assistant keeps only the BLE credentials and uses Bluetooth for measurements.",
+        "data": {
+          "region": "Xiaomi account region",
+          "confirm": "I own this unbound scale and authorize registration with Xiaomi Cloud"
+        }
+      },
+      "bind_qr": {
+        "title": "Register S400 with Xiaomi Cloud once"
+      },
       "local_pair": {
         "title": "Direct Bluetooth pairing (experimental)",
         "description": "Scale {address}. Wake the scale and close Xiaomi Home. Use only a scale you own and have put into pairing mode. Registration creates new keys and may disconnect Xiaomi Home, invalidate existing integrations or require a reset. Resetting can remove existing profiles or measurements. This is experimental and may not work on your firmware.",
@@ -95,6 +106,7 @@
       }
     },
     "progress": {
+      "bind_scan": "Scan with Xiaomi Home and approve the login to register the scale. Keep it awake during Bluetooth verification.\n\n![QR]({qr})\n\n[Open login page]({url})",
       "scan_qr": "Open **Xiaomi Home** on your phone, tap the scan icon and scan this code, then approve the login. Use the account the scale is added to.\n\n![QR code]({qr})\n\nCode not showing? [Open the login page]({url}). The keys are only read, nothing is changed in your account.",
       "local_pairing": "Connecting to the unbound scale and verifying its new keys. Keep it awake.",
       "firmware_qr": "Scan and approve Xiaomi account login to check the selected model's firmware catalog. No scale keys are retrieved or changed.\n\n![QR code]({qr})\n\n[Open login page]({url})."
@@ -119,6 +131,7 @@
       "firmware_check_failed": "Could not read a valid firmware version from Xiaomi. Update availability is unknown."
     },
     "abort": {
+      "binding_incomplete": "Registration or Bluetooth verification failed. Xiaomi may already have linked the scale. Check Xiaomi Home before retrying. If linked, restart setup and import the keys. See the Home Assistant logs for the failed step.",
       "already_configured": "This scale is already configured",
       "not_supported": "This device is not a Xiaomi S400",
       "reauth_successful": "Token updated",

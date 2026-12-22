@@ -29,7 +29,7 @@ class CloudError(Exception):
     """Xiaomi cloud request failed."""
 
 
-@dataclass
+@dataclass(repr=False)
 class CloudDevice:
     name: str
     model: str
@@ -176,6 +176,48 @@ class XiaomiCloud:
         except ValueError:
             _LOGGER.debug("%s %s: undecodable response", server, path)
             return None
+
+    async def provision_s400(self, server: str, address: str, token: bytes, bindkey: bytes) -> tuple[bytes, bytes]:
+        """Bind once to the signed-in owner's account. Never retry a write across regions."""
+        if server not in SERVERS or len(token) != 12 or len(bindkey) != 16:
+            raise CloudError("Invalid binding parameters")
+        response = await self._call(server, "/device/bltapplydid", {
+            "mac": address, "model": "yunmai.scales.ms104", "token": token.hex(),
+        })
+        if not isinstance(response, dict) or response.get("code") != 0:
+            raise CloudError("Device ID allocation failed")
+        result = response.get("result")
+        did = result.get("did") if isinstance(result, dict) else result
+        if not isinstance(did, str) or not did.startswith("blt.") or not did.isascii() or not 4 < len(did) <= 20:
+            raise CloudError("Invalid device ID")
+        response = await self._call(server, "/v2/device/ble_standard_bind", {
+            "did": did, "token": token.hex(), "beacon_key": bindkey.hex(),
+            "props": [
+                {"type": "prop", "key": "bind_key", "value": bindkey.hex()},
+                {"type": "prop", "key": "smac", "value": address},
+            ],
+        })
+        if not isinstance(response, dict) or response.get("code") != 0:
+            raise CloudError("Server binding failed")
+        result = response.get("result")
+        if not isinstance(result, dict) or result.get("success") is not True:
+            raise CloudError("Server declined binding")
+
+        def decode(field: str) -> bytes:
+            value = result.get(field)
+            if not isinstance(value, str) or not value or len(value) > 5500:
+                raise CloudError("Missing authorization field")
+            try:
+                return base64.b64decode(value + "=" * (-len(value) % 4), altchars=b"-_", validate=True)
+            except ValueError:
+                raise CloudError("Malformed authorization field") from None
+
+        signature = decode("cloud_sign")
+        certificate = decode("cloud_cert")
+        utc = result.get("utc")
+        if len(signature) != 64 or not 1 <= len(certificate) <= 4096 or type(utc) is not int or not 0 < utc < 2**32:
+            raise CloudError("Invalid server authorization")
+        return did.encode("ascii").rjust(20, bytes(1)) + signature + utc.to_bytes(4, "little"), certificate
 
     async def latest_firmware(self, server: str, model: str) -> str | None:
         """Read the official model catalog; not a device-specific rollout guarantee."""
