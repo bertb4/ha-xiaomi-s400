@@ -177,6 +177,19 @@ class XiaomiCloud:
             _LOGGER.debug("%s %s: undecodable response", server, path)
             return None
 
+    async def latest_firmware(self, server: str, model: str) -> str | None:
+        """Read the official model catalog; not a device-specific rollout guarantee."""
+        from .s400.firmware import parse_version
+
+        # Xiaomi plugin SDK documents getLatestVersion(model) as /home/latest_version.
+        response = await self._call(server, "/home/latest_version", {"model": model})
+        if not isinstance(response, dict) or response.get("code") != 0:
+            return None
+        result = response.get("result")
+        if not isinstance(result, dict) or not isinstance(version := result.get("version"), str):
+            return None
+        return parse_version(version)
+
     async def find_devices(self, servers: list[str] | None = None) -> list[CloudDevice]:
         """List devices (own and shared homes) on all servers, with BLE keys for Bluetooth devices."""
         found: list[CloudDevice] = []

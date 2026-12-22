@@ -31,7 +31,7 @@ It logs in to the scale over Bluetooth instead of only listening to its broadcas
 ## Requirements
 
 1. **Home Assistant 2025.7** or newer. The integration's icon needs 2026.3 or newer; older versions just show a placeholder.
-2. The scale added to the **Xiaomi Home** app, with at least one weigh-in done there.
+2. For cloud or manual keys: add the scale to Xiaomi Home first. For experimental local pairing: an unbound scale in pairing mode.
 3. A Bluetooth adapter in range of the scale, or an **ESP32 running an ESPHome Bluetooth proxy in active mode**:
    ```yaml
    esp32:
@@ -61,7 +61,8 @@ Copy `custom_components/xiaomi_s400` into your Home Assistant `config/custom_com
 
 1. **Settings → Devices & services → Add integration → Xiaomi S400**, or accept the discovered scale.
 2. Pick the scale, or enter its Bluetooth MAC address.
-3. Choose how to provide the scale's keys:
+3. Choose how to provide the scale's keys (an unbound S400 detected via MiBeacon opens direct pairing automatically):
+   - **Direct Bluetooth pairing (experimental)**: wake an unbound scale, close Xiaomi Home, select the discovered scale and confirm. Home Assistant performs the registration exchange over BLE and verifies a fresh authenticated login before saving the generated keys. No Xiaomi account or external extractor is used. Physical S400 registration is not yet verified; some firmware may require Xiaomi provisioning. Never reset a scale with profiles or measurements you need to keep without backing them up. A failed pairing may still have rotated keys; the integration never silently re-registers a bound scale.
    - **Log in with Xiaomi Home (QR code)** (recommended): open the Xiaomi Home app, tap its scan icon, scan the code Home Assistant shows and approve the login. Use the account the scale is added to. The integration searches the Xiaomi server regions for your scale by MAC address, fetches its **token** and **BLE key**, and fills in the form for you. It only reads from your account; nothing is changed.
    - **Enter keys manually**: paste the 24-character **token**, and optionally the 32-character **BLE key**, from [Xiaomi-cloud-tokens-extractor](https://github.com/PiotrMachowski/Xiaomi-cloud-tokens-extractor). The scale is listed there as `yunmai.scales.ms104`.
 4. On the integration page, choose **Add person** for each user:
@@ -69,6 +70,14 @@ Copy `custom_components/xiaomi_s400` into your Home Assistant `config/custom_com
    - **Name**: leave it empty to use the linked person's name.
    - **Scale profile ID**: see below.
    - **Sex**, **date of birth** and **height**: used for BMI and the fallback body composition estimate.
+
+## Firmware information and update checks
+
+The integration attempts a read of Xiaomi's firmware-version characteristic (and the standard GATT firmware revision) on authenticated connections. Diagnostic sensors show installed firmware when supported; measurements still work when the read is unavailable.
+
+To check Xiaomi's firmware catalog, open the integration's menu → **Reconfigure** → **Check firmware catalog**. Select the exact Xiaomi model and region and approve the optional Xiaomi QR login. This uses the documented model-version API, not a token extractor; no keys are retrieved or changed. The latest returned version and comparison are diagnostic sensors. A missing or differently formatted version is unknown, not "up to date". The comparison is based on the last successful manual check, not device-specific rollout eligibility. Xiaomi firmware installation is not supported by this integration.
+
+This experimental branch has not been tested against physical hardware. Registering locally does not yet provision user profiles or synchronize the scale clock; full after-weigh-in functionality on a factory-reset scale remains unverified.
 
 ## Modes
 

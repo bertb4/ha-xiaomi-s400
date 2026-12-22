@@ -54,6 +54,7 @@ from .const import (
     WEIGHT_MATCH_KG,
 )
 from .s400 import AuthError, BadTokenError, S400Session, ScaleEvent, UserProfile, compute
+from .s400.firmware import read_firmware_version
 from .s400.mibeacon import AdvReading, decode_advertisement
 from .s400.offline import StoredRecord
 
@@ -104,6 +105,8 @@ class Measurement:
 class ScaleState:
     """Shared, live state of the scale."""
 
+    firmware_version: str | None = None
+    latest_firmware: str | None = None
     connected: bool = False
     on_scale: bool = False
     live_weight: float | None = None
@@ -140,7 +143,7 @@ class S400Coordinator:
         self._pending_event: tuple[Measurement, Person | None] | None = None
         self._pending_handle: asyncio.TimerHandle | None = None
         self._last_adv_hr: tuple[float, AdvReading] | None = None  # (monotonic, reading with heart rate)
-        self.state = ScaleState()
+        self.state = ScaleState(latest_firmware=entry.data.get("latest_firmware"))
         self.persons: dict[int, Person] = {}
         self.person_measurements: dict[str, Measurement] = {}
         # Weight sensors restored after a restart, for matching weigh-ins nobody was identified for.
@@ -150,6 +153,7 @@ class S400Coordinator:
         self._task: asyncio.Task | None = None
         self._next_attempt = 0.0
         self._failure_backoff = FAILURE_BACKOFF_MIN
+        self._next_firmware_read = 0.0
         self._last_counter: int | None = None
         self._last_data_by_source: dict[str, bytes] = {}
         self._stored_synced = False  # first read after start only fills sensors, no events
@@ -313,6 +317,12 @@ class S400Coordinator:
             self._notify()
 
             await session.login()
+            # Best effort; limit additional GATT traffic and timeouts on reconnect.
+            if time.monotonic() >= self._next_firmware_read:
+                self._next_firmware_read = time.monotonic() + 3600
+                if version := await read_firmware_version(client):
+                    self.state.firmware_version = version
+                    self._notify()
             self._failure_backoff = FAILURE_BACKOFF_MIN
             if self.mode == MODE_AFTER:
                 _LOGGER.debug("Logged in to %s, reading stored weigh-ins", self.address)

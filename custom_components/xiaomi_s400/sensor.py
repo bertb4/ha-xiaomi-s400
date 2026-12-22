@@ -20,6 +20,7 @@ from homeassistant.util import dt as dt_util
 
 from . import S400ConfigEntry
 from .coordinator import Measurement, Person, S400Coordinator, ScaleState
+from .s400.firmware import update_status
 from .entity import S400Entity, person_device_info, scale_device_info
 from .s400.body import BODY_TYPE_NAMES
 from .s400.offline import SCALE_BODY_TYPES
@@ -40,6 +41,20 @@ def _last(attr: str) -> Callable[[ScaleState], Any]:
 
 
 SCALE_SENSORS = (
+    ScaleSensorDescription(
+        key="firmware_version", translation_key="firmware_version",
+        entity_category=EntityCategory.DIAGNOSTIC, value_fn=lambda s: s.firmware_version,
+    ),
+    ScaleSensorDescription(
+        key="latest_firmware", translation_key="latest_firmware",
+        entity_category=EntityCategory.DIAGNOSTIC, value_fn=lambda s: s.latest_firmware,
+    ),
+    ScaleSensorDescription(
+        key="firmware_status", translation_key="firmware_status",
+        entity_category=EntityCategory.DIAGNOSTIC, device_class=SensorDeviceClass.ENUM,
+        options=["newer_version", "no_newer_version"],
+        value_fn=lambda s: update_status(s.firmware_version, s.latest_firmware),
+    ),
     ScaleSensorDescription(
         key="live_weight",
         translation_key="live_weight",
@@ -243,13 +258,22 @@ class ScaleSensor(S400Entity, RestoreSensor):
 
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
-        if self.entity_description.key in NOT_RESTORED:
+        if self.entity_description.key in NOT_RESTORED or self.entity_description.key == "firmware_status":
             return
         if (last := await self.async_get_last_sensor_data()) is not None:
             value = last.native_value
             if self.device_class == SensorDeviceClass.TIMESTAMP and isinstance(value, str):
                 value = dt_util.parse_datetime(value)
             self._restored = value
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any] | None:
+        if self.entity_description.key in ("latest_firmware", "firmware_status"):
+            return {
+                "catalog_model": self.coordinator.entry.data.get("firmware_model"),
+                "checked_at": self.coordinator.entry.data.get("firmware_checked_at"),
+            }
+        return None
 
     @property
     def native_value(self) -> Any:

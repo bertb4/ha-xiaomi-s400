@@ -34,8 +34,9 @@
       },
       "method": {
         "title": "Token and BLE key",
-        "description": "The scale's keys are stored in your Xiaomi account. Log in once to fetch them, or paste them from Xiaomi-cloud-tokens-extractor.",
+        "description": "Try experimental direct Bluetooth pairing, fetch existing keys from Xiaomi Home, or enter them manually.",
         "menu_options": {
+          "local_pair": "Direct Bluetooth pairing (experimental)",
           "cloud": "Log in with Xiaomi Home (QR code)",
           "credentials": "Enter keys manually"
         }
@@ -52,7 +53,8 @@
         "title": "Change keys",
         "menu_options": {
           "cloud": "Log in with Xiaomi Home (QR code)",
-          "reconfigure_keys": "Enter keys manually"
+          "reconfigure_keys": "Enter keys manually",
+          "firmware_check": "Check firmware catalog (optional Xiaomi login)"
         }
       },
       "reconfigure_keys": {
@@ -68,22 +70,50 @@
       },
       "cloud": {
         "title": "Log in with Xiaomi Home (QR code)"
+      },
+      "local_pair_progress": {
+        "title": "Direct Bluetooth pairing (experimental)"
+      },
+      "firmware_progress": {
+        "title": "Check firmware catalog (optional Xiaomi login)"
+      },
+      "firmware_check": {
+        "title": "Check firmware catalog (optional Xiaomi login)",
+        "description": "Choose the exact model and Xiaomi region. This checks Xiaomi's online model catalog, not device-specific rollout eligibility. No Bluetooth keys are retrieved or changed.",
+        "data": {
+          "firmware_model": "Exact Xiaomi model",
+          "firmware_region": "Xiaomi account region"
+        }
+      },
+      "local_pair": {
+        "title": "Direct Bluetooth pairing (experimental)",
+        "description": "Scale {address}. Wake the scale and close Xiaomi Home. Use only a scale you own and have put into pairing mode. Registration creates new keys and may disconnect Xiaomi Home, invalidate existing integrations or require a reset. Resetting can remove existing profiles or measurements. This is experimental and may not work on your firmware.",
+        "data": {
+          "name": "Name",
+          "confirm": "I understand that pairing may replace the existing keys"
+        }
       }
     },
     "progress": {
-      "scan_qr": "Open **Xiaomi Home** on your phone, tap the scan icon and scan this code, then approve the login. Use the account the scale is added to.\n\n![QR code]({qr})\n\nCode not showing? [Open the login page]({url}). The keys are only read, nothing is changed in your account."
+      "scan_qr": "Open **Xiaomi Home** on your phone, tap the scan icon and scan this code, then approve the login. Use the account the scale is added to.\n\n![QR code]({qr})\n\nCode not showing? [Open the login page]({url}). The keys are only read, nothing is changed in your account.",
+      "local_pairing": "Connecting to the unbound scale and verifying its new keys. Keep it awake.",
+      "firmware_qr": "Scan and approve Xiaomi account login to check the selected model's firmware catalog. No scale keys are retrieved or changed.\n\n![QR code]({qr})\n\n[Open login page]({url})."
     },
     "error": {
       "invalid_mac": "Invalid MAC address (expected AA:BB:CC:DD:EE:FF)",
       "invalid_token": "Token must be exactly 24 hex characters",
       "invalid_bindkey": "BLE key must be exactly 32 hex characters",
       "cloud_failed": "Xiaomi login failed or timed out. Try again, or enter the keys manually.",
-      "cloud_not_found": "Logged in, but this scale isn't in that Xiaomi account. Check you used the account the scale was added to."
+      "cloud_not_found": "Logged in, but this scale isn't in that Xiaomi account. Check you used the account the scale was added to.",
+      "pairing_confirmation": "Confirm before starting local registration.",
+      "local_pair_failed": "Pairing or verification failed. Wake the scale, check active Bluetooth range and pairing mode. Existing keys may have changed; to use cloud or manual setup, cancel and restart setup.",
+      "firmware_check_failed": "Could not read a valid firmware version from Xiaomi. Update availability is unknown."
     },
     "abort": {
       "already_configured": "This scale is already configured",
       "not_supported": "This device is not a Xiaomi S400",
       "reauth_successful": "Token updated",
+      "firmware_checked": "Firmware catalog checked. See the diagnostic firmware sensors.",
       "reconfigure_successful": "Token updated"
     }
   },
@@ -252,6 +282,19 @@
       },
       "fat_mass": {
         "name": "Fat mass"
+      },
+      "firmware_version": {
+        "name": "Installed firmware (Bluetooth)"
+      },
+      "latest_firmware": {
+        "name": "Latest catalog firmware"
+      },
+      "firmware_status": {
+        "name": "Firmware catalog comparison",
+        "state": {
+          "newer_version": "Newer catalog version",
+          "no_newer_version": "No newer catalog version"
+        }
       }
     }
   }

@@ -1,0 +1,123 @@
+"""Simulated registration exchange and rejection (not hardware validation)."""
+from __future__ import annotations
+
+import unittest
+
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.ciphers.aead import AESCCM
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+
+from custom_components.xiaomi_s400.s400.auth import AuthError
+from custom_components.xiaomi_s400.s400.protocol import (
+    AVDTP, UPNP, CMD_GET_INFO, CMD_SET_KEY, CMD_SEND_DATA, CMD_SEND_DID,
+    CMD_AUTH, CFM_REGISTER_OK, CFM_REGISTER_ERR, RCV_RDY, RCV_OK,
+)
+from custom_components.xiaomi_s400.s400.register import register
+
+
+class FakeRegistration:
+    """Independent scale-side implementation of the documented handshake."""
+
+    def __init__(self, *, reject=False, missing_id=False):
+        self.reject = reject
+        self.device_id = b"" if missing_id else b"1234567890123456789\0"
+        self.key = ec.generate_private_key(ec.SECP256R1())
+        self.callbacks = {}
+        self.outgoing = b""
+        self.receiving = None
+        self.chunks = []
+        self.material = None
+        self.confirmed = False
+
+    async def start_notify(self, uuid, callback):
+        self.callbacks[uuid] = callback
+
+    def notify(self, uuid, data):
+        self.callbacks[uuid](None, bytearray(data))
+
+    def parcel(self, data):
+        self.outgoing = data
+        count = (len(data) + 17) // 18
+        self.notify(AVDTP, b"\0\0\0\0" + count.to_bytes(2, "little"))
+
+    async def write_gatt_char(self, uuid, data, response=False):
+        if uuid == UPNP:
+            if data == CMD_GET_INFO:
+                self.parcel(b"\0" * 4 + self.device_id)
+            elif data == CMD_SET_KEY:
+                pass
+            elif data == CMD_AUTH:
+                self.notify(UPNP, CFM_REGISTER_OK if self.confirmed and not self.reject else CFM_REGISTER_ERR)
+            else:
+                raise AssertionError("Unexpected command")
+        elif data == RCV_RDY:
+            for i in range(0, len(self.outgoing), 18):
+                self.notify(AVDTP, (i // 18 + 1).to_bytes(2, "little") + self.outgoing[i:i+18])
+        elif data == RCV_OK:
+            pass
+        elif data in (CMD_SEND_DATA, CMD_SEND_DID):
+            self.receiving = data
+            self.chunks = []
+            self.notify(AVDTP, RCV_RDY)
+        else:
+            assert self.receiving is not None
+            self.chunks.append(data[2:])
+            count = int.from_bytes(self.receiving[-2:], "little")
+            if len(self.chunks) != count:
+                return
+            payload = b"".join(self.chunks)
+            self.notify(AVDTP, RCV_OK)
+            if self.receiving == CMD_SEND_DATA:
+                client_key = ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), b"\x04" + payload)
+                secret = self.key.exchange(ec.ECDH(), client_key)
+                self.material = HKDF(algorithm=hashes.SHA256(), length=64, salt=None,
+                                     info=b"mible-setup-info").derive(secret)
+                self.parcel(self.key.public_key().public_bytes(
+                    serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint
+                )[1:])
+            else:
+                decrypted = AESCCM(self.material[28:44], tag_length=4).decrypt(
+                    bytes(range(16, 28)), payload, b"devID")
+                self.confirmed = decrypted == self.device_id
+            self.receiving = None
+
+
+class RegistrationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_register(self):
+        scale = FakeRegistration()
+        keys = await register(scale, timeout=1)
+        self.assertTrue(scale.confirmed)
+        self.assertEqual(keys.token, scale.material[:12])
+        self.assertEqual(keys.bindkey, scale.material[12:28])
+        self.assertNotIn(keys.token.hex(), repr(keys))
+
+    async def test_rejection(self):
+        with self.assertRaises(AuthError):
+            await register(FakeRegistration(reject=True), timeout=1)
+
+    async def test_missing_device_id(self):
+        with self.assertRaises(AuthError):
+            await register(FakeRegistration(missing_id=True), timeout=1)
+
+
+class FirmwareTests(unittest.IsolatedAsyncioTestCase):
+    async def test_firmware_read(self):
+        from custom_components.xiaomi_s400.s400.firmware import read_firmware_version
+
+        class Client:
+            async def read_gatt_char(self, uuid):
+                if uuid.startswith("00000004"):
+                    return b"2.1.1_0006\0"
+                raise RuntimeError()
+
+        self.assertEqual(await read_firmware_version(Client()), "2.1.1_0006")
+        self.assertIsNone(await read_firmware_version(object()))
+
+    def test_compare_versions(self):
+        from custom_components.xiaomi_s400.s400.firmware import update_status
+
+        self.assertEqual(update_status("2.1.1_0006", "2.1.1_0010"), "newer_version")
+        self.assertEqual(update_status("2.1.1_0010", "2.1.1_0010"), "no_newer_version")
+        self.assertIsNone(update_status("2.1.1_0006", "0007"))
+        self.assertIsNone(update_status(None, "2.1.1_0010"))

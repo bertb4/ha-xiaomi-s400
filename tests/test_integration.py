@@ -583,3 +583,20 @@ async def test_unidentified_stored_record_matched_by_weight(hass: HomeAssistant)
     assert dave_sub not in coordinator.person_measurements
     assert coordinator.state.last_measurement.profile_id == 2
     assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+def test_pairing_advertisement():
+    from types import SimpleNamespace
+    from custom_components.xiaomi_s400.config_flow import is_pairing
+    from custom_components.xiaomi_s400.const import MIBEACON_UUID
+
+    def info(flags, product=0x3E7B, connectable=True):
+        return SimpleNamespace(
+            connectable=connectable,
+            service_data={MIBEACON_UUID: flags.to_bytes(2, "little") + product.to_bytes(2, "little") + b"\0"},
+        )
+
+    assert is_pairing(info(0x5820))
+    assert not is_pairing(info(0x5920))
+    assert not is_pairing(info(0x5820, product=0xFFFF))
+    assert not is_pairing(info(0x5820, connectable=False))

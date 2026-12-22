@@ -10,6 +10,8 @@ from datetime import date
 from typing import Any
 
 import voluptuous as vol
+from bleak_retry_connector import BleakClientWithServiceCache, establish_connection
+from homeassistant.components import bluetooth
 from homeassistant.components.bluetooth import (
     BluetoothServiceInfoBleak,
     async_discovered_service_info,
@@ -46,6 +48,10 @@ from .const import (
     SUBENTRY_PERSON,
 )
 
+from .s400.auth import AuthError
+from .s400.register import RegistrationKeys, register
+from .s400.session import S400Session
+
 _LOGGER = logging.getLogger(__name__)
 
 MAC_RE = re.compile(r"^([0-9A-F]{2}:){5}[0-9A-F]{2}$")
@@ -67,6 +73,17 @@ def normalize_bindkey(value: str | None) -> str | None:
     if len(key) != 32:
         raise ValueError
     return key
+
+
+def is_pairing(info: BluetoothServiceInfoBleak) -> bool:
+    """An unbound v4/v5 MiBeacon can be offered for owner-confirmed pairing."""
+    if not is_s400(info) or not info.connectable:
+        return False
+    data = info.service_data[MIBEACON_UUID]
+    if len(data) < 5:
+        return False
+    flags = int.from_bytes(data[:2], "little")
+    return flags >> 12 in (4, 5) and not flags & 0x0100
 
 
 def _secret() -> selector.TextSelector:
@@ -93,6 +110,14 @@ class S400ConfigFlow(ConfigFlow, domain=DOMAIN):
         self._cloud_task: asyncio.Task | None = None
         self._cloud_error: str | None = None
         self._prefill: dict[str, Any] = {}
+        self._local_task: asyncio.Task | None = None
+        self._local_error = False
+        self._local_name = "Xiaomi S400"
+        self._fw_task: asyncio.Task | None = None
+        self._fw_cloud: XiaomiCloud | None = None
+        self._fw_model = ""
+        self._fw_region = ""
+        self._fw_error = False
         self._keys_step = "credentials"  # where the cloud login hands its keys over
 
     @classmethod
@@ -112,6 +137,8 @@ class S400ConfigFlow(ConfigFlow, domain=DOMAIN):
         self._abort_if_unique_id_configured()
         self._address = discovery_info.address.upper()
         self.context["title_placeholders"] = {"name": discovery_info.name or self._address}
+        if is_pairing(discovery_info):
+            return await self.async_step_local_pair()
         return await self.async_step_method()
 
     async def async_step_user(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
@@ -124,13 +151,19 @@ class S400ConfigFlow(ConfigFlow, domain=DOMAIN):
                 await self.async_set_unique_id(address)
                 self._abort_if_unique_id_configured()
                 self._address = address
+                if any(info.address.upper() == address and is_pairing(info)
+                       for info in async_discovered_service_info(self.hass, connectable=True)):
+                    return await self.async_step_local_pair()
                 return await self.async_step_method()
 
         current = self._async_current_ids(include_ignore=False)
-        for info in async_discovered_service_info(self.hass, connectable=False):
+        # Prefer connectable sightings; the same MAC can also be heard by passive proxies.
+        self._discovered.clear()
+        for info in (*async_discovered_service_info(self.hass, connectable=False),
+                     *async_discovered_service_info(self.hass, connectable=True)):
             addr = info.address.upper()
             if addr not in current and is_s400(info):
-                self._discovered[addr] = f"{info.name or 'S400'} ({addr})"
+                self._discovered[addr] = f"{info.name or 'S400'} ({addr})" + (" [pairing]" if is_pairing(info) else "")
 
         if self._discovered:
             field = selector.SelectSelector(
@@ -150,7 +183,95 @@ class S400ConfigFlow(ConfigFlow, domain=DOMAIN):
 
     async def async_step_method(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         self._keys_step = "credentials"
-        return self.async_show_menu(step_id="method", menu_options=["cloud", "credentials"])
+        return self.async_show_menu(step_id="method", menu_options=["local_pair", "cloud", "credentials"])
+
+    async def _async_local_pair(self) -> RegistrationKeys:
+        """Register and verify fresh credentials, using HA's own BLE adapters/proxies."""
+        assert self._address is not None
+        if not any(info.address.upper() == self._address and is_pairing(info)
+                   for info in async_discovered_service_info(self.hass, connectable=True)):
+            raise AuthError("No current unbound scale advertisement")
+
+        async def connect():
+            device = bluetooth.async_ble_device_from_address(
+                self.hass, self._address, connectable=True
+            )
+            if device is None:
+                raise AuthError("Scale not reachable via an active Bluetooth adapter")
+            return await establish_connection(
+                BleakClientWithServiceCache, device, "Xiaomi S400",
+                ble_device_callback=lambda: bluetooth.async_ble_device_from_address(
+                    self.hass, self._address, connectable=True
+                ) or device,
+                max_attempts=1,
+            )
+
+        async with asyncio.timeout(90):
+            client = await connect()
+            try:
+                keys = await register(client)
+            finally:
+                await client.disconnect()
+            # New connection: confirm that the scale actually persisted the token.
+            await asyncio.sleep(0.5)
+            client = await connect()
+            try:
+                await S400Session(client, keys.token).login()
+            finally:
+                await client.disconnect()
+        return keys
+
+    async def async_step_local_pair(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """Offer experimental local pairing only after explicit user consent."""
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            if not user_input["confirm"]:
+                errors["confirm"] = "pairing_confirmation"
+            else:
+                self._local_name = user_input.get(CONF_NAME) or "Xiaomi S400"
+                self._local_task = self.hass.async_create_task(self._async_local_pair_safe())
+                return await self.async_step_local_pair_progress()
+        if self._local_error:
+            errors["base"] = "local_pair_failed"
+            self._local_error = False
+        return self.async_show_form(
+            step_id="local_pair",
+            data_schema=vol.Schema({
+                vol.Optional(CONF_NAME, default="Xiaomi S400"): str,
+                vol.Required("confirm", default=False): bool,
+            }),
+            description_placeholders={"address": self._address or ""},
+            errors=errors,
+        )
+
+    async def _async_local_pair_safe(self) -> RegistrationKeys | None:
+        try:
+            return await self._async_local_pair()
+        except Exception as err:  # noqa: BLE001 - do not expose device secrets
+            _LOGGER.warning("Local pairing did not complete (%s)", type(err).__name__)
+            return None
+
+    async def async_step_local_pair_progress(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        assert self._local_task is not None
+        if not self._local_task.done():
+            return self.async_show_progress(
+                step_id="local_pair_progress", progress_action="local_pairing",
+                progress_task=self._local_task,
+            )
+        return self.async_show_progress_done(next_step_id="local_pair_result")
+
+    async def async_step_local_pair_result(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        assert self._local_task is not None
+        keys = self._local_task.result()
+        self._local_task = None
+        if keys is None:
+            self._local_error = True
+            return await self.async_step_local_pair()
+        return self.async_create_entry(
+            title=self._local_name,
+            data={CONF_ADDRESS: self._address, CONF_NAME: self._local_name,
+                  CONF_TOKEN: keys.token.hex(), CONF_BINDKEY: keys.bindkey.hex()},
+        )
 
     # ---- Xiaomi cloud QR login -------------------------------------------
 
@@ -264,7 +385,69 @@ class S400ConfigFlow(ConfigFlow, domain=DOMAIN):
     async def async_step_reconfigure(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         self._address = self._get_reconfigure_entry().data[CONF_ADDRESS]
         self._keys_step = "reconfigure_keys"
-        return self.async_show_menu(step_id="reconfigure", menu_options=["cloud", "reconfigure_keys"])
+        return self.async_show_menu(step_id="reconfigure", menu_options=["cloud", "reconfigure_keys", "firmware_check"])
+
+    async def async_step_firmware_check(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """Optional account-authenticated model catalog lookup, never required for BLE."""
+        errors = {}
+        if user_input is not None:
+            self._fw_model = user_input["firmware_model"]
+            self._fw_region = user_input["firmware_region"]
+            self._fw_cloud = XiaomiCloud(async_create_clientsession(self.hass))
+            try:
+                await self._fw_cloud.start_qr_login()
+            except Exception:  # noqa: BLE001
+                errors["base"] = "firmware_check_failed"
+            else:
+                self._fw_task = self.hass.async_create_task(self._async_firmware_check())
+                return await self.async_step_firmware_progress()
+        if self._fw_error:
+            errors["base"] = "firmware_check_failed"
+            self._fw_error = False
+        return self.async_show_form(
+            step_id="firmware_check",
+            data_schema=vol.Schema({
+                vol.Required("firmware_model"): selector.SelectSelector(selector.SelectSelectorConfig(
+                    options=["yunmai.scales.ms103", "yunmai.scales.ms104", "yunmai.scales.ms107", "xiaomi.scales.ms110"]
+                )),
+                vol.Required("firmware_region", default="de"): selector.SelectSelector(
+                    selector.SelectSelectorConfig(options=SERVERS)),
+            }),
+            errors=errors,
+        )
+
+    async def _async_firmware_check(self) -> str | None:
+        assert self._fw_cloud is not None
+        try:
+            await self._fw_cloud.wait_for_scan()
+            return await self._fw_cloud.latest_firmware(self._fw_region, self._fw_model)
+        except Exception:  # noqa: BLE001
+            return None
+
+    async def async_step_firmware_progress(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        assert self._fw_task is not None and self._fw_cloud is not None
+        if not self._fw_task.done():
+            return self.async_show_progress(
+                step_id="firmware_progress", progress_action="firmware_qr",
+                progress_task=self._fw_task,
+                description_placeholders={"qr": self._fw_cloud.qr_image_url, "url": self._fw_cloud.login_url},
+            )
+        return self.async_show_progress_done(next_step_id="firmware_result")
+
+    async def async_step_firmware_result(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        assert self._fw_task is not None
+        latest = self._fw_task.result()
+        self._fw_task = None
+        self._fw_cloud = None
+        if latest is None:
+            self._fw_error = True
+            return await self.async_step_firmware_check()
+        return self.async_update_and_abort(
+            self._get_reconfigure_entry(),
+            data_updates={"latest_firmware": latest, "firmware_model": self._fw_model,
+                          "firmware_checked_at": date.today().isoformat()},
+            reason="firmware_checked",
+        )
 
     async def async_step_reconfigure_keys(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         errors: dict[str, str] = {}

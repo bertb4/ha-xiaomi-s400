@@ -34,8 +34,9 @@
       },
       "method": {
         "title": "Token i BLE KEY",
-        "description": "Klucze wagi są zapisane na koncie Xiaomi. Zaloguj się raz, żeby je pobrać, albo wklej je z Xiaomi-cloud-tokens-extractor.",
+        "description": "Wypróbuj eksperymentalne parowanie Bluetooth, pobierz istniejące klucze z Xiaomi Home lub wpisz je ręcznie.",
         "menu_options": {
+          "local_pair": "Bezpośrednie parowanie Bluetooth (eksperymentalne)",
           "cloud": "Zaloguj przez Xiaomi Home (kod QR)",
           "credentials": "Wpisz klucze ręcznie"
         }
@@ -52,7 +53,8 @@
         "title": "Zmień klucze",
         "menu_options": {
           "cloud": "Zaloguj przez Xiaomi Home (kod QR)",
-          "reconfigure_keys": "Wpisz klucze ręcznie"
+          "reconfigure_keys": "Wpisz klucze ręcznie",
+          "firmware_check": "Sprawdź katalog oprogramowania (opcjonalne logowanie Xiaomi)"
         }
       },
       "reconfigure_keys": {
@@ -68,22 +70,50 @@
       },
       "cloud": {
         "title": "Zaloguj przez Xiaomi Home (kod QR)"
+      },
+      "local_pair_progress": {
+        "title": "Bezpośrednie parowanie Bluetooth (eksperymentalne)"
+      },
+      "firmware_progress": {
+        "title": "Sprawdź katalog oprogramowania (opcjonalne logowanie Xiaomi)"
+      },
+      "firmware_check": {
+        "title": "Sprawdź katalog oprogramowania (opcjonalne logowanie Xiaomi)",
+        "description": "Wybierz dokładny model i region Xiaomi. Sprawdza katalog modelu, a nie dostępność aktualizacji dla konkretnej wagi. Klucze Bluetooth nie są odczytywane ani zmieniane.",
+        "data": {
+          "firmware_model": "Dokładny model Xiaomi",
+          "firmware_region": "Region konta Xiaomi"
+        }
+      },
+      "local_pair": {
+        "title": "Bezpośrednie parowanie Bluetooth (eksperymentalne)",
+        "description": "Waga {address}. Wybudź wagę i zamknij Xiaomi Home. Używaj tylko własnej wagi w trybie parowania. Rejestracja tworzy nowe klucze i może odłączyć Xiaomi Home, unieważnić istniejące integracje lub wymagać resetu. Reset może usunąć profile lub pomiary. Funkcja eksperymentalna może nie działać z Twoim oprogramowaniem.",
+        "data": {
+          "name": "Nazwa",
+          "confirm": "Rozumiem, że parowanie może zastąpić istniejące klucze"
+        }
       }
     },
     "progress": {
-      "scan_qr": "Otwórz **Xiaomi Home** na telefonie, stuknij ikonę skanowania, zeskanuj kod i zatwierdź logowanie. Użyj konta, do którego dodana jest waga.\n\n![Kod QR]({qr})\n\nKod się nie wyświetla? [Otwórz stronę logowania]({url}). Klucze są tylko odczytywane, nic nie jest zmieniane na koncie."
+      "scan_qr": "Otwórz **Xiaomi Home** na telefonie, stuknij ikonę skanowania, zeskanuj kod i zatwierdź logowanie. Użyj konta, do którego dodana jest waga.\n\n![Kod QR]({qr})\n\nKod się nie wyświetla? [Otwórz stronę logowania]({url}). Klucze są tylko odczytywane, nic nie jest zmieniane na koncie.",
+      "local_pairing": "Łączenie z niezarejestrowaną wagą i weryfikacja nowych kluczy. Nie pozwól wadze zasnąć.",
+      "firmware_qr": "Zeskanuj kod i zatwierdź logowanie Xiaomi, aby sprawdzić katalog oprogramowania wybranego modelu. Klucze wagi nie będą odczytywane ani zmieniane.\n\n![Kod QR]({qr})\n\n[Otwórz stronę logowania]({url})."
     },
     "error": {
       "invalid_mac": "Nieprawidłowy adres MAC (oczekiwany AA:BB:CC:DD:EE:FF)",
       "invalid_token": "Token musi mieć dokładnie 24 znaki hex",
       "invalid_bindkey": "BLE KEY musi mieć dokładnie 32 znaki hex",
       "cloud_failed": "Logowanie do Xiaomi nie powiodło się lub wygasło. Spróbuj ponownie albo wpisz klucze ręcznie.",
-      "cloud_not_found": "Zalogowano, ale tej wagi nie ma na tym koncie Xiaomi. Sprawdź, czy to konto, do którego dodano wagę."
+      "cloud_not_found": "Zalogowano, ale tej wagi nie ma na tym koncie Xiaomi. Sprawdź, czy to konto, do którego dodano wagę.",
+      "pairing_confirmation": "Potwierdź przed rozpoczęciem lokalnej rejestracji.",
+      "local_pair_failed": "Parowanie lub weryfikacja nie powiodły się. Wybudź wagę, sprawdź zasięg aktywnego Bluetooth i tryb parowania. Klucze mogły się zmienić; aby użyć chmury lub ręcznej konfiguracji, anuluj i rozpocznij ponownie.",
+      "firmware_check_failed": "Nie udało się odczytać wersji z Xiaomi. Dostępność aktualizacji jest nieznana."
     },
     "abort": {
       "already_configured": "Ta waga jest już skonfigurowana",
       "not_supported": "To urządzenie nie jest wagą Xiaomi S400",
       "reauth_successful": "Token zaktualizowany",
+      "firmware_checked": "Sprawdzono katalog. Zobacz czujniki diagnostyczne oprogramowania.",
       "reconfigure_successful": "Token zaktualizowany"
     }
   },
@@ -252,6 +282,19 @@
       },
       "fat_mass": {
         "name": "Masa tłuszczu"
+      },
+      "firmware_version": {
+        "name": "Oprogramowanie (Bluetooth)"
+      },
+      "latest_firmware": {
+        "name": "Najnowsza wersja w katalogu"
+      },
+      "firmware_status": {
+        "name": "Porównanie wersji z katalogiem",
+        "state": {
+          "newer_version": "Nowsza wersja w katalogu",
+          "no_newer_version": "Brak nowszej wersji w katalogu"
+        }
       }
     }
   }
