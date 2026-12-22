@@ -51,7 +51,7 @@ class NotifyHub:
         q = self.queue(uuid)
 
         def _cb(_sender: Any, data: bytearray) -> None:
-            _LOGGER.debug("<- %s %s", uuid[4:8], bytes(data).hex(" "))
+            _LOGGER.debug("<- %s (%d bytes)", uuid[4:8], len(data))
             q.put_nowait(bytes(data))
 
         return _cb
@@ -62,7 +62,7 @@ async def _wait(q: asyncio.Queue[bytes], timeout: float) -> bytes:
 
 
 async def _write(client: Any, uuid: str, data: bytes) -> None:
-    _LOGGER.debug("-> %s %s", uuid[4:8], data.hex(" "))
+    _LOGGER.debug("-> %s (%d bytes)", uuid[4:8], len(data))
     await client.write_gatt_char(uuid, data, response=False)
 
 
@@ -79,7 +79,7 @@ async def _write_parcel(
 async def _recv_multiframe(client: Any, q: asyncio.Queue[bytes], timeout: float) -> bytes:
     first = await _wait(q, timeout)
     if len(first) < 6 or first[:3] != b"\x00\x00\x00":
-        raise AuthError(f"unexpected first frame: {first.hex()}")
+        raise AuthError(f"unexpected first frame: {len(first)} bytes")
     expected = first[4] | (first[5] << 8)
     await _write(client, AVDTP, RCV_RDY)
     buf = b""
@@ -102,10 +102,10 @@ async def login(client: Any, token: bytes, hub: NotifyHub, timeout: float = 8.0)
     await _write(client, UPNP, CMD_LOGIN)
     await _write(client, AVDTP, CMD_SEND_KEY)
     if (rdy := await _wait(avdtp_q, timeout)) != RCV_RDY:
-        raise AuthError(f"expected RCV_RDY after CMD_SEND_KEY, got {rdy.hex()}")
+        raise AuthError(f"expected RCV_RDY after CMD_SEND_KEY, got {len(rdy)} bytes")
     await _write_parcel(client, AVDTP, app_rand)
     if (ok := await _wait(avdtp_q, timeout)) != RCV_OK:
-        raise AuthError(f"expected RCV_OK, got {ok.hex()}")
+        raise AuthError(f"expected RCV_OK, got {len(ok)} bytes")
 
     dev_rand = await _recv_multiframe(client, avdtp_q, timeout)
     if len(dev_rand) != 16:
@@ -119,11 +119,11 @@ async def login(client: Any, token: bytes, hub: NotifyHub, timeout: float = 8.0)
     our_info = hmac_sha256(keys.app_key, app_rand + dev_rand)
     await _write(client, AVDTP, CMD_SEND_INFO)
     if (rdy := await _wait(avdtp_q, timeout)) != RCV_RDY:
-        raise AuthError(f"expected RCV_RDY for SEND_INFO, got {rdy.hex()}")
+        raise AuthError(f"expected RCV_RDY for SEND_INFO, got {len(rdy)} bytes")
     await _write_parcel(client, AVDTP, our_info)
     if (ok := await _wait(avdtp_q, timeout)) != RCV_OK:
-        raise AuthError(f"expected RCV_OK for SEND_INFO, got {ok.hex()}")
+        raise AuthError(f"expected RCV_OK for SEND_INFO, got {len(ok)} bytes")
 
     if (result := await _wait(upnp_q, timeout)) != CFM_LOGIN_OK:
-        raise AuthError(f"login rejected: {result.hex()}")
+        raise AuthError(f"login rejected: {len(result)} bytes")
     return keys

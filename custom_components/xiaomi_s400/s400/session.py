@@ -177,9 +177,9 @@ class S400Session:
                 continue
             plaintext = decrypt_cmtp(self.keys, full)
             if plaintext is None:
-                _LOGGER.warning("Failed to decrypt CMTP message %s", full.hex())
+                _LOGGER.warning("Failed to decrypt CMTP message (%d bytes)", len(full))
                 continue
-            _LOGGER.debug("plaintext %s", plaintext.hex(" "))
+            _LOGGER.debug("plaintext (%d bytes)", len(plaintext))
             return parse_payload(plaintext)
 
     async def send(self, plaintext: bytes, timeout: float = 5.0) -> None:
@@ -193,15 +193,15 @@ class S400Session:
         q = self.hub.queue(VEND1A)
         while not q.empty():
             q.get_nowait()
-        _LOGGER.debug("send plaintext %s", plaintext.hex(" "))
+        _LOGGER.debug("send plaintext (%d bytes)", len(plaintext))
         await self.client.write_gatt_char(VEND1A, bytes([0, 0, 0, ptype, len(frames), 0]), response=False)
         if (rdy := await asyncio.wait_for(q.get(), timeout)) != RCV_RDY:
-            raise TimeoutError(f"expected RCV_RDY on 0x1A, got {rdy.hex()}")
+            raise TimeoutError(f"expected RCV_RDY on 0x1A, got {len(rdy)} bytes")
         for n, chunk in enumerate(frames, 1):
             await self.client.write_gatt_char(VEND1A, n.to_bytes(2, "little") + chunk, response=False)
             await asyncio.sleep(0.02)
         if (ok := await asyncio.wait_for(q.get(), timeout)) != RCV_OK:
-            raise TimeoutError(f"expected RCV_OK on 0x1A, got {ok.hex()}")
+            raise TimeoutError(f"expected RCV_OK on 0x1A, got {len(ok)} bytes")
 
     async def request_offline_data(self, timeout: float = 10.0) -> list[StoredRecord]:
         """Read the weigh-ins stored on the scale without acknowledging (deleting) them.

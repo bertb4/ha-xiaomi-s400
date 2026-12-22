@@ -404,7 +404,7 @@ class S400Coordinator:
                 final_at = time.monotonic()
                 self._handle_final(event)
             else:
-                _LOGGER.debug("Unparsed frame %s fields=%s", event.plaintext.hex(" "), event.fields)
+                _LOGGER.debug("Unparsed frame (%d bytes)", len(event.plaintext))
         return "stopped"
 
     @callback

@@ -119,7 +119,7 @@ def derive_registration_keys(
 async def register(client: Any, timeout: float = 8.0) -> RegistrationKeys:
     """Register a scale in its owner-authorized pairing mode.
 
-    A complete four-byte device info response means no previously assigned ID;
+    A complete four-byte legacy device info response means no previously assigned ID;
     try a fresh app-side ID only in this owner-authorized unbound registration.
     Never substitute for malformed responses or retry a device rejection.
     The caller owns the connection and must verify login on a fresh connection.
@@ -137,6 +137,15 @@ async def register(client: Any, timeout: float = 8.0) -> RegistrationKeys:
         info = await _recv_registration_parcel(
             client, avdtp, timeout, stage="get_device_info", max_frames=2
         )
+        # Xiaomi Home's BleStandardAuthRegisterConnector selects server binding
+        # for version 2. A missing DID alone does not imply legacy registration.
+        if len(info) >= 4:
+            version = int.from_bytes(info[:2], "little")
+            _LOGGER.info("Local registration: device info version=%d", version)
+            if version == 2:
+                raise RegistrationError("server_binding", "version 2 uses Xiaomi Home server binding")
+            if version > 2 or info[2]:
+                raise RegistrationError("get_device_info", "unsupported version or pairing capabilities")
         if len(info) == 4:
             device_id = new_local_device_id()
             _LOGGER.info("Local registration: complete device info without ID; attempting fresh local identifier")
@@ -153,23 +162,31 @@ async def register(client: Any, timeout: float = 8.0) -> RegistrationKeys:
         serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint
     )[1:]
 
-    async def send_parcel(header: bytes, payload: bytes) -> None:
+    async def send_parcel(stage: str, header: bytes, payload: bytes) -> None:
         await _write(client, AVDTP, header)
-        if await _wait(avdtp, timeout) != RCV_RDY:
+        try:
+            ready = await _wait(avdtp, timeout)
+        except TimeoutError:
+            raise RegistrationError(stage, "timeout waiting for transfer readiness") from None
+        if ready != RCV_RDY:
             raise AuthError("Scale not ready for registration parcel")
         await _write_parcel(client, AVDTP, payload)
-        if await _wait(avdtp, timeout) != RCV_OK:
+        try:
+            ack = await _wait(avdtp, timeout)
+        except TimeoutError:
+            raise RegistrationError(stage, "timeout waiting for payload acknowledgment") from None
+        if ack != RCV_OK:
             raise AuthError("Scale rejected registration parcel")
 
     with _registration_stage("exchange_public_keys"):
         await _write(client, UPNP, CMD_SET_KEY)
-        await send_parcel(CMD_SEND_DATA, public_key)
+        await send_parcel("exchange_public_keys", CMD_SEND_DATA, public_key)
         peer_key = await _recv_registration_parcel(
             client, avdtp, timeout, stage="exchange_public_keys", max_frames=4
         )
         keys, encrypted_id = derive_registration_keys(private_key, peer_key, device_id)
     with _registration_stage("send_encrypted_device_id"):
-        await send_parcel(CMD_SEND_DID, encrypted_id)
+        await send_parcel("send_encrypted_device_id", CMD_SEND_DID, encrypted_id)
     with _registration_stage("registration_confirmation"):
         await _write(client, UPNP, CMD_AUTH)
         if await _wait(upnp, timeout) != CFM_REGISTER_OK:

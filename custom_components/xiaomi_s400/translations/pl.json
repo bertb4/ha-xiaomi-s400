@@ -112,6 +112,7 @@
       "local_pair_not_ready": "Waga jest widoczna, ale nie rozgłasza obsługiwanego stanu parowania bez powiązania. Sprawdź tryb parowania; reset może usunąć dane.",
       "local_pair_connect_failed": "Waga wyglądała na gotową do parowania, ale połączenie Bluetooth nie powiodło się. Sprawdź zasięg i zamknij inne aplikacje.",
       "local_pair_registration_failed": "Połączono z wagą, ale rejestracja nie powiodła się. Sprawdź etap i przyczynę w dzienniku Home Assistanta. Klucze mogły się zmienić.",
+      "local_pair_server_binding": "Waga używa wersji 2 protokołu rejestracji. Sparuj ją w Xiaomi Home, a następnie rozpocznij konfigurację ponownie i wybierz Xiaomi Cloud lub ręczne wpisanie kluczy. Klucze nie zostały zmienione.",
       "local_pair_reconnect_failed": "Rejestracja została zaakceptowana, ale nie udało się ponownie połączyć z wagą w celu weryfikacji. Klucze mogły się zmienić.",
       "local_pair_login_failed": "Rejestracja została zaakceptowana i nawiązano ponowne połączenie, ale weryfikacja logowania nie powiodła się. Klucze mogły się zmienić.",
       "local_pair_login_bad_token": "Rejestracja została zaakceptowana, ale waga odrzuciła nowy token podczas weryfikacji logowania. Klucze mogły się zmienić.",

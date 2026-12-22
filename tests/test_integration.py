@@ -306,6 +306,12 @@ async def test_heart_rate_from_advertisement(hass: HomeAssistant) -> None:
     asia_sub = next(s for s in entry.subentries.values() if s.title == "Asia").subentry_id
     assert hass.states.get(ids[f"{ADDRESS}_{asia_sub}_heart_rate"]).state == "66"
     assert hass.states.get(ids[f"{ADDRESS}_heart_rate"]).state == "66"
+    # The sensor updates immediately, but the event also waits for stored composition.
+    assert events == []
+    session = MagicMock(last_offline_expected=0)
+    session.request_offline_data = AsyncMock(return_value=[])
+    assert await coordinator._async_read_stored(session)
+    await hass.async_block_till_done()
     assert len(events) == 1 and events[0].data["heart_rate"] == 66 and events[0].data["person"] == "Asia"
     assert await hass.config_entries.async_unload(entry.entry_id)
 
@@ -664,3 +670,15 @@ async def test_local_pair_failure_stage(hass: HomeAssistant, stage, exception_ty
     assert flow._local_error == expected
     assert stage in caplog.text
     assert "private packet bytes" not in caplog.text
+
+
+async def test_local_pair_server_binding(hass: HomeAssistant):
+    from custom_components.xiaomi_s400.config_flow import S400ConfigFlow
+    from custom_components.xiaomi_s400.s400.register import RegistrationError
+
+    flow = S400ConfigFlow()
+    flow.hass = hass
+    error = RegistrationError("server_binding", "version 2")
+    with patch.object(flow, "_async_local_pair", side_effect=error):
+        assert await flow._async_local_pair_safe() is None
+    assert flow._local_error == "local_pair_server_binding"

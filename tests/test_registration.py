@@ -87,6 +87,33 @@ class FakeRegistration:
 
 
 class RegistrationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_s400_v2_stops_before_key_exchange(self):
+        class VersionTwoScale(FakeRegistration):
+            async def write_gatt_char(self, uuid, data, response=False):
+                writes.append(data)
+                if uuid == UPNP and data == CMD_GET_INFO:
+                    self.parcel(bytes.fromhex("02000000") + self.device_id)
+                    return
+                await super().write_gatt_char(uuid, data, response)
+
+        for missing in (True, False):
+            writes = []
+            with self.assertRaises(RegistrationError) as caught:
+                await register(VersionTwoScale(missing_id=missing), timeout=1)
+            self.assertEqual(caught.exception.stage, "server_binding")
+            self.assertEqual(writes, [CMD_GET_INFO, RCV_RDY, RCV_OK])
+
+    async def test_id_readiness_timeout(self):
+        class SilentScale(FakeRegistration):
+            async def write_gatt_char(self, uuid, data, response=False):
+                if data != CMD_SEND_DID:
+                    await super().write_gatt_char(uuid, data, response)
+
+        with self.assertRaises(RegistrationError) as caught:
+            await register(SilentScale(missing_id=True), timeout=0.1)
+        self.assertEqual(caught.exception.stage, "send_encrypted_device_id")
+        self.assertIn("readiness", caught.exception.reason)
+
     async def test_register(self):
         scale = FakeRegistration()
         keys = await register(scale, timeout=1)

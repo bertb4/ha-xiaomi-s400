@@ -301,7 +301,9 @@ class S400ConfigFlow(ConfigFlow, domain=DOMAIN):
         try:
             return await self._async_local_pair()
         except RegistrationError as err:
-            self._local_error = "local_pair_registration_failed"
+            self._local_error = (
+                "local_pair_server_binding" if err.stage == "server_binding" else "local_pair_registration_failed"
+            )
             _LOGGER.warning("Local pairing failed at registration/%s: %s", err.stage, err.reason)
         except Exception as err:  # noqa: BLE001 - do not expose raw backend errors or keys
             stage = self._local_stage
